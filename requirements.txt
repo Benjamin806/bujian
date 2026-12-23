@@ -1,0 +1,6 @@
+python-miio==0.5.12
+keyring==25.7.0
+pyobjc-framework-Cocoa==13.1
+colorama==0.4.6
+pillow==13.0.0
+pycryptodome

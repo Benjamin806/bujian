@@ -1,0 +1,16 @@
+{
+  "name": "bujian",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "status": "node main.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && ./app/build.sh",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "~5.9.3"
+  }
+}
