@@ -195,6 +195,31 @@ function quit() {
   bridge?.kill()
   process.exit()
 }
+const operations: Record<string, string> = {
+  startWalk: '启动',
+  up: '加速',
+  down: '减速',
+  halt: '停止',
+  cancel: '取消启动',
+  standby: '待机',
+}
+function request(key: string, value: number) {
+  const { speed } = app.snapshot()
+  const before = pad.view().control
+  pad.request(key, app.snapshot(), value)
+  // 关闭窗口也会发取消，没有待取消的启动时不记录。
+  const accepted = pad.view().control !== before
+  if (accepted || key !== 'cancel')
+    app.diagnose(
+      '点击' +
+        operations[key] +
+        ' · ' +
+        speed +
+        ' km/h' +
+        (accepted ? '' : ' · 未受理'),
+      Date.now(),
+    )
+}
 process.once('SIGTERM', quit)
 process.once('SIGINT', quit)
 const input = createInterface({ input: process.stdin })
@@ -217,7 +242,7 @@ input.on('line', (line) => {
         (app.snapshot().phase === 'ready' && app.snapshot().next === 'walk') ||
         app.snapshot().pausedWalk
       )
-        pad.request(cmd.key, app.snapshot(), cmd.value)
+        request(cmd.key, cmd.value)
   } else if (cmd.key === 'finishBreak' && locked) return
   else if (cmd.key === 'export') exportCsv()
   else if (cmd.key === 'day')
@@ -234,7 +259,8 @@ input.on('line', (line) => {
 })
 tick()
 setInterval(tick, 1000)
-let failures = 0
+let failures = 0,
+  failedAt = 0
 let recoveringStart = false
 let lastOperation = ''
 async function monitor() {
@@ -255,8 +281,11 @@ async function monitor() {
     proc.kill()
   })
   // 退出码 3 与 read.py 的 need_setup 对应。
-  proc.on('close', (code) => {
-    if (code === 3) problem = errors.trim().split('\n').at(-1)
+  const closed = new Promise<void>((resolve) => {
+    proc.on('close', (code) => {
+      if (code === 3) problem = errors.trim().split('\n').at(-1)
+      resolve()
+    })
   })
   async function query(op: string) {
     lastOperation = op
@@ -286,6 +315,11 @@ async function monitor() {
         raw = verified.raw
         if (verified.baseline === undefined) app.disconnect()
       }
+      if (failures)
+        app.diagnose(
+          '已重连 · 中断 ' + Math.round((Date.now() - failedAt) / 1000) + ' 秒',
+          Date.now(),
+        )
       failures = 0
       problem = undefined
       const checkingRamp = recoveringStart && pad.view().control === 'starting'
@@ -329,18 +363,34 @@ async function monitor() {
       if (app.snapshot().speed === 0 && pad.view().control === 'idle')
         await sleep(1400)
     }
-  } finally {
+  } catch (error) {
+    // 等进程退出，取得它给出的断线原因。
     proc.kill()
+    await Promise.race([closed, sleep(500)])
+    throw Error(
+      errors.trim().split('\n').at(-1) ||
+        (error instanceof Error ? error.message : '原因未知'),
+    )
   }
 }
 async function loop() {
   while (true) {
     try {
       await monitor()
-    } catch {
+    } catch (error) {
       const stage = pad.view().control
-      if (stage === 'starting' || stage === 'prepare')
-        app.diagnose('连接中断 · ' + stage + ' · ' + lastOperation, Date.now())
+      // 持续离线时只记第一次，避免挤掉有用的记录。
+      if (!failures || stage === 'starting' || stage === 'prepare')
+        app.diagnose(
+          '连接中断 · ' +
+            stage +
+            ' · ' +
+            lastOperation +
+            ' · ' +
+            (error as Error).message,
+          Date.now(),
+        )
+      if (!failures) failedAt = Date.now()
       // 已经看到加速则按原运动计时重连；尚无运动读数则只保留发令凭据。
       if (stage === 'starting' && app.isRamping()) {
         recoveringStart = true
@@ -349,20 +399,17 @@ async function loop() {
       } else if (stage === 'prepare' || stage === 'starting') {
         pad.recoverConnection()
         app.readFailed(Date.now())
-      } else if (stage === 'idle') {
-        pad.reset()
-        app.readFailed(Date.now())
       } else {
+        // 操作结果不明时提示用户，不补发指令。本轮照常等待重连，核对后继续计时。
         pad.reset()
-        const s = app.snapshot()
-        app.disconnect()
-        if (!s.awaiting)
+        if (stage !== 'idle' && !app.snapshot().awaiting)
           send({
             title: '操作未确认',
             body: '请检查走步带的实际状态。',
             sound: true,
             urgent: true,
           })
+        app.readFailed(Date.now())
       }
       failures++
       publish()

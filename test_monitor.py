@@ -35,7 +35,7 @@ class TestMonitor(unittest.TestCase):
         for args, seconds in [([], 1800), (["--armed"], 1799), (["--armed"], 1820)]:
             requests, ok = simulate(args, seconds)
             self.assertFalse(ok)
-            self.assertEqual(requests, [call("get_prop", ["all"], retry_count=0)])
+            self.assertEqual(requests, [call("get_prop", ["all"], retry_count=1)])
 
     def test_stop(self):
         requests, ok = simulate(["--armed"], 1801)
@@ -43,10 +43,10 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(
             requests,
             [
-                call("get_prop", ["all"], retry_count=0),
+                call("get_prop", ["all"], retry_count=1),
                 call("set_state", ["stop"], retry_count=0),
-                call("get_prop", ["state"], retry_count=0),
-                call("get_prop", ["all"], retry_count=0),
+                call("get_prop", ["state"], retry_count=1),
+                call("get_prop", ["all"], retry_count=1),
             ],
         )
 
@@ -98,6 +98,9 @@ class TestOffice(unittest.TestCase):
             patch("sys.stdout", io.StringIO()),
         ):
             monitor.main()
+        # 只有读取可以重试，控制指令最多发一次。
+        for c in pad.send.call_args_list:
+            self.assertEqual(c.kwargs["retry_count"], int(c.args[0] == "get_prop"))
         return [c.args for c in pad.send.call_args_list if c.args[0] != "get_prop"]
 
     def test_start(self):

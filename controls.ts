@@ -89,9 +89,6 @@ export function controls(
       stage = 'standby'
       deadline = clock() + 10000
     } else if (key === 'startWalk' && !s.speed && s.prefs.stop) {
-      diagnose(
-        '点击启动 · ' + (s.elapsed > 0 ? '已有计时 ' + s.elapsed : '从零开始'),
-      )
       stage = 'prepare'
       deadline = clock() + 24000
     } else if (

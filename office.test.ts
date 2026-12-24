@@ -6,16 +6,26 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { dateKey, initial } from './rhythm.ts'
 
 interface Message {
   title?: string
-  state?: { control: string; online: boolean; problem?: string }
+  state?: {
+    control: string
+    online: boolean
+    problem?: string
+    auto: boolean
+    pausedWalk: boolean
+    speed: number
+    hint: string
+  }
 }
 const office = join(
   import.meta.dirname,
@@ -31,22 +41,53 @@ for await (const op of createInterface({ input: process.stdin })) {
   console.log(JSON.stringify(replies[op] ?? ['sent']))
 }`
 
-function launch(script: string) {
+// 已走 430 秒的走步机。收到 lostAfter 指令后，下一次读取不应答并断开一次。
+const walking = (lostAfter: string, applied: boolean) => `
+import { createInterface } from 'node:readline'
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+if (!existsSync('begin')) writeFileSync('begin', String(Date.now() - 430000))
+const { readFileSync } = await import('node:fs')
+const begin = Number(readFileSync('begin', 'utf8'))
+const sent = () => existsSync('ops') && readFileSync('ops', 'utf8').includes('${lostAfter}')
+for await (const op of createInterface({ input: process.stdin })) {
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  if (!['all', 'state', 'start_speed'].includes(op)) {
+    appendFileSync('ops', op + '\\n')
+    console.log('["sent"]')
+    continue
+  }
+  if (sent() && !existsSync('lost')) {
+    writeFileSync('lost', '')
+    console.error('通信中断（DeviceException）')
+    process.exit(1)
+  }
+  const changed = sent() && ${applied}
+  const speed = !changed ? 2.5 : '${lostAfter}' === 'halt' ? 0 : 2.6
+  const time = Math.floor((Date.now() - begin) / 1000)
+  console.log(JSON.stringify(op === 'state' ? [speed ? 'run' : 'stop'] : ['mode:1', 'time:' + time, 'sp:' + speed]))
+}`
+
+function launch(script?: string, journal?: object) {
   const root = mkdtempSync(join(tmpdir(), 'bujian-test-'))
   const folder = join(root, 'Library/Application Support/步间')
   mkdirSync(folder, { recursive: true })
   mkdirSync(join(root, '.venv/bin'), { recursive: true })
   writeFileSync(join(root, 'package.json'), '{"type":"module"}')
-  writeFileSync(
-    join(root, '.venv/bin/python'),
-    '#!' + process.execPath + '\n' + script,
-    { mode: 0o755 },
-  )
+  if (script)
+    writeFileSync(
+      join(root, '.venv/bin/python'),
+      '#!' + process.execPath + '\n' + script,
+      { mode: 0o755 },
+    )
+  if (journal)
+    writeFileSync(join(folder, 'journal.json'), JSON.stringify(journal))
   const app = spawn(process.execPath, [office], {
     cwd: root,
     env: { ...process.env, HOME: root },
     stdio: ['pipe', 'pipe', 'inherit'],
   })
+  const closed = new Promise((resolve) => app.once('close', resolve))
+  app.stdin.on('error', () => {})
   const messages: Message[] = []
   createInterface({ input: app.stdout }).on('line', (line) =>
     messages.push(JSON.parse(line)),
@@ -64,14 +105,13 @@ function launch(script: string) {
   }
   async function close() {
     clearInterval(timer)
-    const closed = new Promise((resolve) => app.once('close', resolve))
     app.stdin.end()
     await closed
     chmodSync(folder, 0o700)
     rmSync(root, { recursive: true })
   }
   const last = () => messages.findLast((m) => m.state)?.state
-  return { folder, messages, send, until, last, close }
+  return { root, folder, messages, send, until, last, close }
 }
 
 test('准备启动时登记喝水不取消启动', { concurrency: true }, async () => {
@@ -108,6 +148,17 @@ test('需要用户处理的连接问题显示具体原因，普通断线不显�
     }
   }
 })
+test('找不到运行环境时显示原因并继续重试，不退出', async () => {
+  const a = launch()
+  try {
+    await a.until(() => a.last()?.problem !== undefined, '没有显示原因')
+    assert.equal(a.last()?.problem, '运行环境缺失，请重新安装')
+    const count = a.messages.length
+    await a.until(() => a.messages.length > count + 3, '程序已退出')
+  } finally {
+    await a.close()
+  }
+})
 test('存储故障期间只提示一次，恢复后继续保存', async () => {
   const a = launch(device)
   try {
@@ -125,5 +176,54 @@ test('存储故障期间只提示一次，恢复后继续保存', async () => {
     assert.equal(a.messages.filter((m) => m.title).length, 1)
   } finally {
     await a.close()
+  }
+})
+test('操作后丢包保留本轮自动停机，不补发指令，并记录点击和断线原因', async () => {
+  for (const [key, command, applied] of [
+    ['up', 'up:2.5', true],
+    ['up', 'up:2.5', false],
+    ['halt', 'halt', true],
+    ['halt', 'halt', false],
+  ] as const) {
+    const now = Date.now()
+    const a = launch(walking(command, applied), {
+      ...initial(),
+      day: dateKey(now),
+      activeWalk: {
+        at: now,
+        total: 430,
+        device: 430,
+        baseline: 0,
+        plan: 'flow',
+        flowStarted: true,
+      },
+    })
+    try {
+      await a.until(() => a.last()?.auto === true, '未接续自动停机')
+      a.send({ key, value: 2.5 })
+      await a.until(() => a.last()?.online === false, '没有断线')
+      await a.until(() => a.last()?.online === true, '没有重连')
+      assert.deepEqual(
+        a.messages.filter((m) => m.title).map((m) => m.title),
+        ['操作未确认'],
+      )
+      const stopped = key === 'halt' && applied
+      assert.equal(a.last()?.pausedWalk, stopped)
+      assert.equal(a.last()?.auto, !stopped)
+      assert.equal(a.last()?.speed, stopped ? 0 : applied ? 2.6 : 2.5)
+      const sent = readFileSync(join(a.root, 'ops'), 'utf8').trim().split('\n')
+      assert.deepEqual(sent, [command])
+      const saved = JSON.parse(
+        readFileSync(join(a.folder, 'journal.json'), 'utf8'),
+      )
+      const log = saved.launchDiagnostics
+        .map((entry: { detail: string }) => entry.detail)
+        .join('\n')
+      assert.match(log, key === 'up' ? /点击加速 · 2\.5/ : /点击停止 · 2\.5/)
+      assert.match(log, /连接中断 · \S+ · all · 通信中断（DeviceException）/)
+      assert.match(log, /已重连 · 中断 \d+ 秒/)
+    } finally {
+      await a.close()
+    }
   }
 })

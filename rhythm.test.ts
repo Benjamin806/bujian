@@ -859,3 +859,31 @@ test('运动中改档或计时回退使自动停机失效时提醒一次', () =>
     assert.deepEqual(a.notices, ['自动停机已失效'])
   }
 })
+test('自动停机失效时记录具体原因', () => {
+  for (const [kind, expected] of [
+    ['timeout', /重连超时/],
+    ['jump', /重连后计时不连续 · 设备增加 200 秒 · 实际 23 秒 · 档位 1/],
+    ['mode', /计时不连续 · 档位 0 · 设备秒数 110/],
+    ['sleep', /休眠或时钟跳变/],
+  ] as const) {
+    const a = setup()
+    a.read(0, 0)
+    for (let t = 10; t <= 100; t += 10) {
+      a.advance(10)
+      a.read(t)
+    }
+    const now = a.snapshot().now
+    if (kind === 'sleep') a.tick(now + 60000, 0)
+    else if (kind === 'mode') {
+      a.advance(10)
+      a.sample(['mode:0', 'time:110', 'sp:2.5'], now + 10000)
+    } else {
+      a.readFailed(now)
+      a.advance(kind === 'timeout' ? 60 : 23)
+      if (kind === 'jump') a.read(300)
+    }
+    assert.equal(a.snapshot().auto, false)
+    const log = a.saved.launchDiagnostics ?? []
+    assert.ok(log.some((entry) => expected.test(entry.detail)))
+  }
+})

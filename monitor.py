@@ -37,7 +37,8 @@ def monitor(lock):
         op = request.strip()
         if op in ("state", "all", "start_speed"):
             time.sleep(1 if interactive else 2)
-            reply = pad.send("get_prop", [op], retry_count=0)
+            # 只读查询丢包时重试一次。最长约 13 秒，不超过上层 14 秒的等待。
+            reply = pad.send("get_prop", [op], retry_count=1)
             if op == "state":
                 stopped = time.monotonic() if reply == ["stop"] else 0
             if op == "start_speed":

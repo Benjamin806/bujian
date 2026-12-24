@@ -233,13 +233,13 @@ export function createRhythm(
     }
     reconnecting = true
     if (time < lastReading || time - lastReading > maxGap() * 1000)
-      disconnect(lastReading)
+      disconnect(lastReading, '重连超时')
   }
   function tick(time: number, idle: number, locked = false) {
     now = time
     const delta = (now - last) / 1000
     if (delta > 15 || delta < 0) {
-      if (phase === 'walk') disconnect(lastReading)
+      if (phase === 'walk') disconnect(lastReading, '电脑休眠或时钟跳变')
       if (phase === 'seat' || phase === 'break') away('电脑休眠', last)
       if (phase === 'ready') start = now
       last = now
@@ -251,7 +251,8 @@ export function createRhythm(
       if (phase === 'ready') next = plan === 'seat' ? 'seat' : 'walk'
       notified = false
     }
-    if (online && now - lastReading > maxGap() * 1000) disconnect(lastReading)
+    if (online && now - lastReading > maxGap() * 1000)
+      disconnect(lastReading, '重连超时')
     if (
       phase === 'seat' &&
       (locked ||
@@ -315,7 +316,7 @@ export function createRhythm(
       true,
     )
   }
-  function disconnect(end = now) {
+  function disconnect(end = now, reason = '未能核实本次启动') {
     const active = phase === 'walk' || awaiting
     if (active) interruptedWalk = true
     if (online) delete saved.activeWalk
@@ -338,6 +339,7 @@ export function createRhythm(
     ramping = false
     check = newTimer()
     hint = '设备离线 · 正在重连'
+    if (active) diagnose('运动中断 · ' + reason)
     if (stopping) warnStop()
     else if (active) add('warn', '运动读数中断')
     if (lostAuto) warnAutoLost()
@@ -351,11 +353,11 @@ export function createRhythm(
     now = time
     const s = parseStats(raw)
     if (!s) {
-      disconnect()
+      disconnect(now, '读数无效')
       return false
     }
     if (online && (now - lastReading > maxGap() * 1000 || time < lastReading))
-      disconnect(lastReading)
+      disconnect(lastReading, '重连超时')
     const gap = maxGap()
     if (reconnecting && s.speed > 0) {
       const actual = s.elapsed - (oldWalk - offset)
@@ -366,7 +368,15 @@ export function createRhythm(
         Math.abs(actual - expected) > 3 ||
         (expected > 15 && actual < 1)
       )
-        disconnect(lastReading)
+        disconnect(
+          lastReading,
+          '重连后计时不连续 · 设备增加 ' +
+            actual +
+            ' 秒 · 实际 ' +
+            Math.round(expected) +
+            ' 秒 · 档位 ' +
+            s.mode,
+        )
     }
     if (pending) {
       const h = pending
@@ -477,7 +487,7 @@ export function createRhythm(
           s.speed === 2.5,
       )
     } catch {
-      disconnect(lastReading)
+      disconnect(lastReading, '读数间隔异常')
       return false
     }
     canArm = signal === 'waiting'
@@ -565,6 +575,9 @@ export function createRhythm(
     if (signal === 'cancel' || signal === 'ignore' || !prefs.stop) {
       if (wasAuto) {
         add('warn', '运动计时不连续')
+        diagnose(
+          '计时不连续 · 档位 ' + s.mode + ' · 设备秒数 ' + s.elapsed,
+        )
         warnAutoLost()
       }
       auto = false
@@ -760,7 +773,7 @@ export function createRhythm(
   function diagnose(detail: string, at = now) {
     const log = (saved.launchDiagnostics ??= [])
     log.push({ at, detail })
-    if (log.length > 100) log.splice(0, log.length - 100)
+    if (log.length > 300) log.splice(0, log.length - 300)
   }
   function checkpoint() {
     if (phase !== 'ready' && now > start) {
