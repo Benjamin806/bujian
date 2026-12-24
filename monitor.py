@@ -5,7 +5,7 @@ import json
 import re
 import sys
 import time
-from read import connect, fail
+from read import connect, fail, need_setup
 
 
 def main():
@@ -17,10 +17,10 @@ def monitor(lock):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        fail("已有运行中的监控窗口。")
+        need_setup("已有另一个监控程序在运行")
     pad, model = connect()
     if model != "ksmb.walkingpad.v1":
-        fail("型号未验证。")
+        need_setup("型号不支持，仅支持 A1 v1")
     interactive = sys.argv[1:] == ["--office"]
     enable = interactive or sys.argv[1:] == ["--armed"]
     stopped = target = 0

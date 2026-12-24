@@ -2,7 +2,11 @@ import { parseStats } from './status.ts'
 
 type Stage = 'idle' | 'prepare' | 'starting' | 'adjust' | 'stopping' | 'standby'
 type Query = (op: string) => Promise<unknown>
-export function controls(notify: (text: string) => void, clock = Date.now) {
+export function controls(
+  notify: (text: string) => void,
+  clock = Date.now,
+  diagnose: (detail: string) => void = () => {},
+) {
   let stage: Stage = 'idle',
     deadline = 0,
     command = '',
@@ -11,11 +15,21 @@ export function controls(notify: (text: string) => void, clock = Date.now) {
   let lastHeartbeat = 0,
     sessionActive = false,
     epoch = 0
-  let launch: { at: number; device: number; verify: boolean } | undefined
+  let launch:
+    | {
+        at: number
+        device: number
+        verify: boolean
+        last?: number
+        window: number
+      }
+    | undefined
   let inStandby = false
   let stopped:
     { since: number; last: number; mode: number; seconds: number } | undefined
   function reset(message = '') {
+    if (stage === 'starting' || stage === 'prepare')
+      diagnose(message || (stage === 'prepare' ? '准备已取消' : '结束启动检查'))
     stopped = undefined
     launch = undefined
     epoch++
@@ -75,6 +89,9 @@ export function controls(notify: (text: string) => void, clock = Date.now) {
       stage = 'standby'
       deadline = clock() + 10000
     } else if (key === 'startWalk' && !s.speed && s.prefs.stop) {
+      diagnose(
+        '点击启动 · ' + (s.elapsed > 0 ? '已有计时 ' + s.elapsed : '从零开始'),
+      )
       stage = 'prepare'
       deadline = clock() + 24000
     } else if (
@@ -266,10 +283,17 @@ export function controls(notify: (text: string) => void, clock = Date.now) {
       return
     }
     stage = 'starting'
-    launch = { at: clock(), device: current.elapsed, verify: false }
+    launch = {
+      at: clock(),
+      device: current.elapsed,
+      verify: false,
+      window: pausedWalk && (walkSeconds ?? 0) >= 1695 ? 15000 : 45000,
+    }
+    diagnose('发送启动 · 设备起点 ' + current.elapsed)
     deadline = launch.at + 14000
     const reply = first(await q('run'))
     if (epoch !== token) return
+    diagnose(reply === 'sent' ? '启动已应答' : '启动应答不确定')
     if (reply !== 'sent') launch.verify = true
     if (reply === 'blocked' && view().control === 'starting')
       reset('启动被取消，请核对走步机。')
@@ -288,7 +312,7 @@ export function controls(notify: (text: string) => void, clock = Date.now) {
   function expireLaunch() {
     if (!launch?.verify) return false
     const age = clock() - launch.at
-    if (age >= 0 && age <= 20000) return false
+    if (age >= 0 && age <= launch.window) return false
     reset('未能确认本次启动，请查看走步带状态。')
     return true
   }
@@ -296,35 +320,76 @@ export function controls(notify: (text: string) => void, clock = Date.now) {
   async function verifyLaunch(raw: unknown, q: Query) {
     const pending = launch
     const a = parseStats(raw)
-    if (!pending?.verify || !a || expireLaunch() || !a.speed) return
+    if (!pending || !a) return
+    if (clock() - pending.at > 10000) pending.verify = true
+    if (!pending.verify) return
+    if (expireLaunch()) return { raw, baseline: undefined }
+    if (!a.speed && pending.last === undefined) return
+    if (!a.speed || (pending.last !== undefined && a.elapsed < pending.last)) {
+      reset('启动核实时运动已停止或计时回退。')
+      return { raw, baseline: undefined }
+    }
+    pending.last = a.elapsed
     const at = clock()
     const state = first(await q('state'))
     if (launch !== pending) return
     const latest = await q('all')
     const b = parseStats(latest)
     if (!b) throw Error('启动读数不完整')
-    if (launch !== pending || expireLaunch()) return
+    if (launch !== pending || expireLaunch())
+      return { raw: latest, baseline: undefined }
     const age = (at - pending.at) / 1000
     const baseline = [pending.device, 0].find((base) => {
       const seconds = a.elapsed - base
       return seconds >= 0 && seconds <= age + 2 && seconds >= age - 6
     })
+    const delta = b.elapsed - a.elapsed
+    const span = (clock() - at) / 1000
+    const detail =
+      '发令后 ' +
+      Math.round(age) +
+      ' 秒 · 档位 ' +
+      a.mode +
+      '→' +
+      b.mode +
+      ' · 起点 ' +
+      pending.device +
+      ' · 设备 ' +
+      a.elapsed +
+      '→' +
+      b.elapsed +
+      ' · 速度 ' +
+      a.speed +
+      '→' +
+      b.speed
     if (
-      state !== 'run' ||
       a.mode !== 1 ||
       b.mode !== 1 ||
+      !b.speed ||
       a.speed > 2.5 ||
-      b.speed < a.speed ||
       b.speed > 2.5 ||
+      delta < 0 ||
       baseline === undefined ||
-      b.elapsed <= a.elapsed ||
-      Math.abs(b.elapsed - a.elapsed - (clock() - at) / 1000) > 3
+      delta > span + 3
     ) {
+      diagnose('档位、速度或起点不符 · ' + detail)
       reset('未能确认是本次启动，请查看走步带状态。')
       return { raw: latest, baseline: undefined }
     }
+    pending.last = b.elapsed
+    // 瞬时读数滞后时只继续读，不重复触发设备控制。
+    if (state !== 'run' || b.speed !== 2.5 || delta === 0 || span - delta > 3) {
+      const reason =
+        state !== 'run'
+          ? '运行状态未同步'
+          : b.speed !== 2.5
+            ? '尚未达到目标速度'
+            : '计时未同步'
+      diagnose('继续核实 · ' + reason + ' · ' + detail)
+      return { retry: true, raw: latest, baseline: undefined }
+    }
+    diagnose('核实成功 · ' + detail)
     pending.verify = false
-    deadline = pending.at + 20000
     return { raw: latest, baseline }
   }
   return {

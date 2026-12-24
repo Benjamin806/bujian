@@ -4,6 +4,7 @@ import io
 import unittest
 from unittest.mock import Mock, patch, call
 import monitor
+import read
 
 
 def simulate(args, seconds):
@@ -48,6 +49,40 @@ class TestMonitor(unittest.TestCase):
                 call("get_prop", ["all"], retry_count=0),
             ],
         )
+
+
+class TestSetup(unittest.TestCase):
+    def code(self, stored, model="ksmb.walkingpad.v1"):
+        """返回退出码与提示。3 表示需要用户处理，1 表示可以重试。"""
+        device = Mock()
+        device.return_value.info.return_value.model = model
+        if model is None:
+            device.return_value.info.side_effect = OSError
+        errors = io.StringIO()
+        with (
+            patch.object(read, "Keyring") as keyring,
+            patch.object(read, "Device", device),
+            patch("sys.stderr", errors),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            keyring.return_value.get_password.side_effect = [stored]
+            read.connect()
+        return raised.exception.code, errors.getvalue().strip()
+
+    def test_reason(self):
+        def pair(ip):
+            return f'{{"ip":"{ip}","token":"t","model":"ksmb.walkingpad.v1"}}'
+
+        self.assertEqual(self.code(None), (3, "尚未配对，请先运行重新授权"))
+        for stored, model in [
+            ("{", "ksmb.walkingpad.v1"),
+            (RuntimeError(), "ksmb.walkingpad.v1"),
+            (pair("8.8.8.8"), "ksmb.walkingpad.v1"),
+            (pair("10.0.0.2"), "ksmb.walkingpad.v3"),
+        ]:
+            self.assertEqual(self.code(stored, model)[0], 3)
+        code, _ = self.code(pair("10.0.0.2"), None)
+        self.assertIsInstance(code, str)
 
 
 class TestOffice(unittest.TestCase):

@@ -5,8 +5,12 @@ import { countedEntries, createRhythm, initial } from './rhythm.ts'
 function setup() {
   let time = new Date(2026, 11, 17, 10).getTime()
   const saved = initial(),
-    notices: string[] = []
-  const app = createRhythm(saved, time, (title) => notices.push(title))
+    notices: string[] = [],
+    urgent: string[] = []
+  const app = createRhythm(saved, time, (title, _body, isUrgent) => {
+    notices.push(title)
+    if (isUrgent) urgent.push(title)
+  })
   const advance = (seconds: number, idle = 0, locked = false) => {
     while (seconds > 0) {
       const step = Math.min(10, seconds)
@@ -18,7 +22,7 @@ function setup() {
   advance(1)
   const read = (sec: number, speed = 2.5, fromApp = true) =>
     app.sample(['mode:1', 'time:' + sec, 'sp:' + speed], time, fromApp)
-  return { ...app, saved, notices, advance, read }
+  return { ...app, saved, notices, urgent, advance, read }
 }
 
 test('走满 30 分钟只请求一次，读回停稳后进入休息', () => {
@@ -177,7 +181,7 @@ test('单次走步和遥控器启动均保留到时停机，休息后不自动�
     a.confirm(true)
     assert.equal(a.snapshot().continueSeated, false)
     a.advance(300)
-    assert.equal(a.snapshot().plan, 'walk')
+    assert.equal(a.snapshot().plan, fromApp ? 'walk' : 'flow')
     assert.equal(a.snapshot().phase, 'ready')
   }
 })
@@ -293,27 +297,6 @@ test('减速时网络中断，重连看到停稳且设备保留了 8:52 时恢�
   b.action('end')
   assert.equal(a.saved.hold, undefined)
 })
-test('旧记录只在近期停机读数吻合时提供续走，不会自行启动', () => {
-  for (const [seconds, pause, expected] of [
-    [532, 300, true],
-    [0, 300, false],
-    [700, 300, false],
-    [532, 1900, false],
-  ] as const) {
-    const saved = initial()
-    saved.entries.push(
-      { start: 0, end: 530000, kind: 'walk', label: '走步办公', speed: 2.5 },
-      { start: 533000, end: 533000, kind: 'warn', label: '中断，请确认停机' },
-    )
-    const a = createRhythm(saved, 533000, () => {})
-    assert.equal(
-      a.sample(['mode:1', 'sp:0', 'time:' + seconds], 533000 + pause * 1000),
-      false,
-    )
-    assert.equal(a.snapshot().pausedWalk, expected)
-    if (expected) assert.equal(a.snapshot().remaining, 1268)
-  }
-})
 test('暂停后用遥控器重新开始按新一轮算', () => {
   const a = setup()
   a.read(0, 0)
@@ -323,7 +306,7 @@ test('暂停后用遥控器重新开始按新一轮算', () => {
   a.advance(5)
   a.read(5, 2.5, false)
   assert.equal(a.snapshot().remaining, 1795)
-  assert.equal(a.snapshot().plan, 'walk')
+  assert.equal(a.snapshot().plan, 'flow')
   assert.equal(a.snapshot().stopAt, 1800)
 })
 
@@ -356,7 +339,7 @@ test('连续丢包 23 秒后机器计时吻合，静默恢复且仍按原定时�
     assert.equal(a.read(t), t === 1800)
   }
 })
-test('持续失联不弹窗，恢复时不补发指令且保留自动流程', () => {
+test('持续失联只提醒一次自动停机失效，恢复时不补发指令且保留自动流程', () => {
   const a = setup()
   a.read(0, 0)
   a.advance(10)
@@ -371,7 +354,8 @@ test('持续失联不弹窗，恢复时不补发指令且保留自动流程', ()
   assert.equal(a.snapshot().auto, false)
   a.readFailed(a.snapshot().now)
   a.advance(60)
-  assert.deepEqual(a.notices, [])
+  assert.deepEqual(a.notices, ['自动停机已失效'])
+  assert.deepEqual(a.urgent, ['自动停机已失效'])
   assert.equal(a.snapshot().plan, 'flow')
 })
 test('丢包期间计时回退或跳变时撤销托管，不能接管另一轮', () => {
@@ -386,7 +370,9 @@ test('丢包期间计时回退或跳变时撤销托管，不能接管另一轮',
     a.advance(23)
     assert.equal(a.read(time), false)
     assert.equal(a.snapshot().auto, false)
-    assert.deepEqual(a.notices, [])
+    a.advance(5)
+    a.read(time + 5)
+    assert.deepEqual(a.notices, ['自动停机已失效'])
     assert.equal(a.snapshot().plan, 'flow')
   }
 })
@@ -400,7 +386,7 @@ test('停机前缩短等待，停机指令结果未知立即提示', () => {
     }
     a.readFailed(a.snapshot().now)
     if (!confirm) a.advance(16)
-    assert.equal(a.notices.at(-1), confirm ? '停机未确认' : '还有 1 分钟')
+    assert.equal(a.notices.at(-1), confirm ? '停机未确认' : '自动停机已失效')
   }
 })
 test('短暂掉线后读到已停稳只保留暂停进度，不弹窗', () => {
@@ -431,7 +417,7 @@ test('自动流程掉线后即使停机计时失效，仍保留模式且不再�
     assert.equal(a.snapshot().auto, false)
     assert.doesNotMatch(a.snapshot().hint, /手动|遥控器/)
   }
-  assert.deepEqual(a.notices, [])
+  assert.deepEqual(a.notices, ['自动停机已失效'])
   a.read(1800, 0, false)
   assert.equal(a.snapshot().continueSeated, true)
   a.advance(300)
@@ -628,35 +614,6 @@ test('自动流程提前结束休息仅记录实际时长，先专注再等待�
   assert.equal(a.saved.entries.filter((e) => e.kind === 'command').length, 1)
 })
 
-test('更新接续已确认的长休息，保留原起点，结束流程仍可取消专注', () => {
-  const saved = initial()
-  saved.rounds = 4
-  const start = Date.now() - 240000
-  saved.entries.push(
-    { kind: 'confirmed', start, end: start, label: '已确认自动停机' },
-    { kind: 'break', start, end: start + 230000, label: '离屏休息' },
-  )
-  const open = (at?: number) =>
-    createRhythm(structuredClone(saved), start + 240000, () => {}, at)
-  assert.equal(open().snapshot().phase, 'ready')
-  assert.equal(open(start - 1).snapshot().phase, 'ready')
-  saved.hydration = 1812
-  saved.entries.unshift({ kind: 'reminder', start, end: start, label: '饮水提醒' })
-  const a = open(start)
-  assert.equal(a.snapshot().waterDue, true)
-  assert.equal(a.snapshot().remaining, 660)
-  assert.equal(a.snapshot().start, start)
-  assert.equal(a.snapshot().continueSeated, true)
-  a.action('finishBreak')
-  assert.equal(a.snapshot().phase, 'seat')
-  const b = open(start)
-  b.action('end')
-  assert.equal(b.snapshot().phase, 'ready')
-  assert.equal(b.snapshot().next, 'walk')
-  saved.entries.splice(0, 2)
-  assert.equal(open(start).snapshot().phase, 'ready')
-})
-
 test('走步中可登记，暂停或重开不重置喝水间隔和走步进度', () => {
   const a = setup()
   a.read(0, 0)
@@ -754,6 +711,10 @@ test('加速中重连读到停稳保留暂停，超时、模式变化、计时�
     assert.equal(a.snapshot().auto, false)
     assert.equal(a.isRamping(), false)
     if (kind === 'stop') assert.equal(a.snapshot().pausedWalk, true)
+    assert.equal(
+      a.notices.filter((title) => title === '自动停机已失效').length,
+      kind === 'stop' ? 0 : 1,
+    )
   }
 })
 
@@ -784,4 +745,117 @@ test('走步时登记仅重置饮水提醒，原速度、自动停机和后续�
   assert.equal(a.saved.entries.filter((e) => e.kind === 'water').length, 2)
   assert.equal(a.saved.entries.filter((e) => e.kind === 'command').length, 1)
   assert.ok(a.snapshot().continueSeated)
+})
+
+test('未确认起步只计时，运动读数不改写用户所选办公模式', () => {
+  for (const key of ['planFlow', 'planSeat', 'planWalk']) {
+    const a = setup()
+    a.action(key)
+    const selected = a.snapshot().plan
+    a.read(0, 0)
+    a.advance(25)
+    a.read(25, 2.5, false)
+    assert.equal(a.snapshot().plan, selected)
+    assert.equal(a.snapshot().auto, false)
+    assert.match(a.saved.launchDiagnostics!.at(-1)!.detail, /仅记录/)
+    a.read(26, 0, false)
+    assert.equal(a.snapshot().plan, selected)
+    assert.equal(a.snapshot().continueSeated, false)
+  }
+})
+
+test('只读核实超过 20 秒后按本轮真实进度停机，并恢复自动流程', () => {
+  const a = setup()
+  a.action('planFlow')
+  a.read(109, 0)
+  a.disconnect()
+  a.advance(26)
+  a.sample(['mode:1', 'sp:2.5', 'time:132'], a.snapshot().now, true, 109)
+  assert.equal(a.snapshot().remaining, 1777)
+  assert.ok(a.snapshot().auto)
+  for (let t = 24; t <= 1800; t++) {
+    a.advance(1)
+    assert.equal(a.read(109 + t, 2.5, false), t === 1800)
+  }
+  a.read(1910, 0, false)
+  a.confirm(true)
+  assert.equal(a.snapshot().plan, 'flow')
+  assert.ok(a.snapshot().continueSeated)
+  a.advance(300)
+  assert.equal(a.snapshot().phase, 'seat')
+})
+
+test('停止请求发出后丢包立即提示，重连读到停稳仍算完成并进入休息', () => {
+  for (const kind of ['stopped', 'slowing', 'cleared', 'late']) {
+    const a = setup()
+    a.read(0, 0)
+    for (let t = 10; t <= 1800; t += 10) {
+      a.advance(10)
+      a.read(t)
+    }
+    assert.equal(a.snapshot().awaiting, true)
+    a.advance(4)
+    a.readFailed(a.snapshot().now)
+    assert.equal(a.notices.at(-1), '停机未确认')
+    assert.ok(a.urgent.includes('停机未确认'))
+    a.advance(kind === 'late' ? 121 : 30)
+    a.readFailed(a.snapshot().now)
+    if (kind === 'slowing') {
+      assert.equal(a.read(1834, 0.3), false)
+      a.advance(2)
+    }
+    assert.equal(a.read(kind === 'cleared' ? 0 : 1802, 0), false)
+    const done = kind !== 'late'
+    assert.equal(a.snapshot().phase, done ? 'break' : 'ready')
+    assert.equal(a.snapshot().rounds, done ? 1 : 0)
+    assert.equal(a.snapshot().continueSeated, done)
+    assert.equal(a.notices.filter((n) => n === '停机未确认').length, 1)
+    assert.equal(a.notices.includes('自动停机已失效'), false)
+    assert.equal(a.saved.entries.filter((e) => e.kind === 'command').length, 1)
+    assert.equal(
+      a.saved.entries.filter((e) => e.kind === 'confirmed').length,
+      done ? 1 : 0,
+    )
+  }
+})
+test('走步中重新开启自动停机时说明本轮不生效，起步确认前切换不提示', () => {
+  for (const early of [false, true]) {
+    const a = setup()
+    a.read(0, 0)
+    a.advance(2)
+    a.read(2, 1.4)
+    if (!early) {
+      a.advance(3)
+      a.read(5)
+    }
+    a.action('stop', false)
+    a.action('stop', true)
+    a.action('stop', true)
+    assert.deepEqual(a.notices, early ? [] : ['本轮不会自动停机'])
+    a.advance(5)
+    a.read(10)
+    assert.equal(a.snapshot().auto, early)
+  }
+})
+test('运动中改档或计时回退使自动停机失效时提醒一次', () => {
+  for (const [mode, seconds] of [
+    [0, 110],
+    [1, 3],
+  ]) {
+    const a = setup()
+    a.read(0, 0)
+    for (let t = 10; t <= 100; t += 10) {
+      a.advance(10)
+      a.read(t)
+    }
+    for (let i = 0; i < 3; i++) {
+      a.advance(10)
+      a.sample(
+        ['mode:' + mode, 'time:' + (seconds + i * 10), 'sp:2.5'],
+        a.snapshot().now,
+      )
+    }
+    assert.equal(a.snapshot().auto, false)
+    assert.deepEqual(a.notices, ['自动停机已失效'])
+  }
 })

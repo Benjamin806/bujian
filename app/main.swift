@@ -119,7 +119,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else if let file=data["file"] as? String {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:file)])
             } else if let title=data["title"] as? String, let body=data["body"] as? String {
-                notify(title,body,data["sound"] as? Bool ?? false)
+                notify(title,body,data["sound"] as? Bool ?? false,urgent:data["urgent"] as? Bool ?? false)
             }
         }
     }
@@ -127,11 +127,12 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if ending{return}
         bar.button?.title=" 步间 · 已断开"
         if let a=activity{ProcessInfo.processInfo.endActivity(a);activity=nil}
-        notify("监控已退出","请自行确认走步机状态，退出并重新打开步间。",true)
+        notify("监控已退出","请自行确认走步机状态，退出并重新打开步间。",true,urgent:true)
         model.failed=true
     }
-    func notify(_ title:String,_ body:String,_ sound:Bool){
-        if locked && !title.contains("停机") && !title.contains("走步") && !title.contains("分钟"){return}
+    // 锁屏时只送达与走步带安全有关的提醒。
+    func notify(_ title:String,_ body:String,_ sound:Bool,urgent:Bool){
+        if locked && !urgent {return}
         if sound {NSSound(named:title.contains("水") ? "Glass":"Ping")?.play()}
         banner?.orderOut(nil)
         guard let screen=NSScreen.main?.visibleFrame else {return}

@@ -16,13 +16,13 @@ struct Moment: Decodable {
     var online=false, inStandby=false, waterDue=false, auto=false, awaiting=false
     var deviceSteps:Int?, todaySteps:Int?
     var speed=0.0, rounds=0
-    var control:String?=nil, target:Double?=nil
+    var control:String?=nil, target:Double?=nil, problem:String?=nil
     var recordingOnly:Bool {phase=="walk" && !auto && !awaiting && control != "starting"}
     var clockSeconds:Int {recordingOnly ? elapsed : remaining}
     var preparing:Bool {control=="prepare"}
     var busy:Bool {(control ?? "idle") != "idle" || awaiting}
     var deviceTitle:String{
-        if !online{return "等待设备连接"}
+        if !online{return problem ?? "等待设备连接"}
         switch control{
         case "standby":return "正在切换待机"
         case "prepare":return "正在核对 M 档和起步速度"
@@ -195,7 +195,7 @@ struct Today:View {
                         Label("WalkingPad A1",systemImage:"figure.walk").font(.headline)
                         Spacer()
                         Circle().fill(s.online ? Color.green:Color.secondary).frame(width:7,height:7)
-                        Text(s.online ? "在线":"连接中").foregroundStyle(.secondary)
+                        Text(s.online ? "在线":s.problem==nil ? "连接中":"未连接").foregroundStyle(.secondary)
                         Button {model.cmd("standby")} label:{
                             Image(systemName:"power").frame(width:22,height:22)
                         }

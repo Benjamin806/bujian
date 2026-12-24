@@ -58,7 +58,7 @@ zsh 重新授权.command
 安装后可用以下命令验证修改。测试使用模拟数据，不需要扫码或连接实机。
 
 ```sh
-pnpm test controls.test.ts rhythm.test.ts timer.test.ts status.test.ts steps.test.ts
+pnpm test controls.test.ts rhythm.test.ts timer.test.ts status.test.ts steps.test.ts office.test.ts
 .venv/bin/python -m unittest test_monitor
 pnpm typecheck
 pnpm build

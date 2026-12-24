@@ -32,22 +32,39 @@ const send = (data: object) => process.stdout.write(JSON.stringify(data) + '\n')
 const app = createRhythm(
   saved,
   Date.now(),
-  (title, body) => send({ title, body, sound: saved.prefs.sound }),
-  Number(process.env.BUJIAN_RESUME_BREAK) || undefined,
+  (title, body, urgent = false) =>
+    send({ title, body, sound: saved.prefs.sound, urgent }),
 )
-const pad = controls((body) => send({ title: '走步机', body, sound: true }))
+const pad = controls(
+  (body) => send({ title: '走步机', body, sound: true, urgent: true }),
+  Date.now,
+  (detail) => app.diagnose(detail, Date.now()),
+)
 let locked = false,
   idle = 0,
   dayOffset = 0,
   bridge: ReturnType<typeof spawn> | undefined
+let savedDiagnostic = saved.launchDiagnostics?.at(-1)
 let lastSave = 0,
   count = -1
 function records() {
   const entry = app.checkpoint()
   return entry ? [...saved.entries, entry] : saved.entries
 }
-function persist() {
+// 存储故障期间只提示一次。全部恢复后再次出错才重新提示。
+const storageErrors = new Set<string>()
+function store(title: string, write: () => void) {
   try {
+    write()
+    storageErrors.delete(title)
+  } catch {
+    if (!storageErrors.size)
+      send({ title, body: '请检查本机存储空间与文件权限。', sound: false })
+    storageErrors.add(title)
+  }
+}
+function persist() {
+  store('记录保存失败', () => {
     writeFileSync(
       path + '.new',
       JSON.stringify({ ...saved, entries: records() }),
@@ -55,14 +72,9 @@ function persist() {
     )
     renameSync(path + '.new', path)
     lastSave = Date.now()
+    savedDiagnostic = saved.launchDiagnostics?.at(-1)
     count = saved.entries.length
-  } catch {
-    send({
-      title: '记录保存失败',
-      body: '请检查本机存储空间与文件权限。',
-      sound: false,
-    })
-  }
+  })
 }
 function local(ms: number) {
   return dateKey(ms) + ' ' + new Date(ms).toTimeString().slice(0, 8)
@@ -142,6 +154,8 @@ function history() {
   })
   return { week, dayOffset }
 }
+// 需要用户处理的连接问题，如尚未配对。普通断线只静默重连。
+let problem: string | undefined
 let frame = 0,
   previousStatus = ''
 function publish(force = false) {
@@ -150,6 +164,7 @@ function publish(force = false) {
   const changed = count !== saved.entries.length
   if (
     force ||
+    savedDiagnostic !== saved.launchDiagnostics?.at(-1) ||
     changed ||
     (snap.phase !== 'ready' && Date.now() - lastSave > 15000)
   )
@@ -160,20 +175,13 @@ function publish(force = false) {
     auto: snap.auto,
     pausedRemaining: snap.pausedWalk ? snap.remaining : undefined,
   })
-  if (previousStatus !== status) {
-    try {
+  if (previousStatus !== status)
+    store('无法写入连接状态', () => {
       writeFileSync(join(folder, 'status.json'), status, { mode: 0o600 })
       previousStatus = status
-    } catch {
-      send({
-        title: '无法写入连接状态',
-        body: '请检查本机文件权限。',
-        sound: false,
-      })
-    }
-  }
+    })
   send({
-    state: { ...snap, ...pad.view() },
+    state: { ...snap, ...pad.view(), problem },
     ...(force || changed || frame % 5 === 0 ? history() : {}),
   })
 }
@@ -217,7 +225,9 @@ input.on('line', (line) => {
   else if (cmd.key === 'test')
     send({ title: '步间', body: '这是提示音试听。', sound: true })
   else if (typeof cmd.key === 'string') {
-    if (pad.preparing()) pad.reset()
+    // 登记喝水不影响走步机，其他操作会改变流程，撤销待发的启动。
+    if (pad.preparing() && cmd.key !== 'water' && cmd.key !== 'later')
+      pad.reset()
     app.action(cmd.key, cmd.value, Date.now())
   }
   publish(true)
@@ -226,17 +236,30 @@ tick()
 setInterval(tick, 1000)
 let failures = 0
 let recoveringStart = false
+let lastOperation = ''
 async function monitor() {
   const proc = spawn(
     join(root, '.venv/bin/python'),
     ['-E', '-s', join(root, 'monitor.py'), '--office'],
-    { stdio: ['pipe', 'pipe', 'inherit'] },
+    { stdio: ['pipe', 'pipe', 'pipe'] },
   )
   bridge = proc
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]()
   proc.stdin.on('error', () => proc.kill())
-  proc.on('error', () => proc.kill())
+  let errors = ''
+  proc.stderr.setEncoding('utf8').on('data', (text) => {
+    errors = (errors + text).slice(-2000)
+  })
+  proc.on('error', () => {
+    problem = '运行环境缺失，请重新安装'
+    proc.kill()
+  })
+  // 退出码 3 与 read.py 的 need_setup 对应。
+  proc.on('close', (code) => {
+    if (code === 3) problem = errors.trim().split('\n').at(-1)
+  })
   async function query(op: string) {
+    lastOperation = op
     proc.stdin.write(op + '\n')
     const timeout = setTimeout(() => proc.kill(), 14000)
     try {
@@ -251,12 +274,20 @@ async function monitor() {
     while (true) {
       let raw = await query('all')
       if (!parseStats(raw)) throw Error('读数无效')
-      const verified = await pad.verifyLaunch(raw, query)
+      const verified = app.isRamping()
+        ? undefined
+        : await pad.verifyLaunch(raw, query)
+      if (verified?.retry) {
+        app.launchReading(Date.now())
+        publish()
+        continue
+      }
       if (verified) {
         raw = verified.raw
         if (verified.baseline === undefined) app.disconnect()
       }
       failures = 0
+      problem = undefined
       const checkingRamp = recoveringStart && pad.view().control === 'starting'
       recoveringStart = false
       if (checkingRamp && !app.isRamping()) pad.reset()
@@ -308,6 +339,8 @@ async function loop() {
       await monitor()
     } catch {
       const stage = pad.view().control
+      if (stage === 'starting' || stage === 'prepare')
+        app.diagnose('连接中断 · ' + stage + ' · ' + lastOperation, Date.now())
       // 已经看到加速则按原运动计时重连；尚无运动读数则只保留发令凭据。
       if (stage === 'starting' && app.isRamping()) {
         recoveringStart = true
@@ -328,6 +361,7 @@ async function loop() {
             title: '操作未确认',
             body: '请检查走步带的实际状态。',
             sound: true,
+            urgent: true,
           })
       }
       failures++

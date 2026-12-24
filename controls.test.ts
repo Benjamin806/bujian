@@ -354,7 +354,7 @@ test('启动回复丢失或首读失败只读核实，不重复启动，不接�
     if (reason === 'lost') await assert.rejects(launch)
     else await launch
     if (reason !== 'uncertain') a.pad.recoverConnection()
-    a.advance(reason === 'expired' ? 21000 : 6000)
+    a.advance(reason === 'expired' ? 46000 : 6000)
     if (reason === 'halt') a.press('halt')
     const result = await a.pad.verifyLaunch(
       raw(2.5, 1, reason === 'stale' ? 200 : 4),
@@ -376,4 +376,35 @@ test('启动回复丢失或首读失败只读核实，不重复启动，不接�
     assert.equal(a.ops.filter((op) => op === 'run').length, 1)
     assert.equal(a.ops.includes('halt'), false)
   }
+})
+
+test('发令后首读计时未更新，超过 20 秒仍可只读复核，保留旧秒数且不重发', async () => {
+  const a = simulation()
+  a.pad.heartbeat({ locked: false })
+  a.press('startWalk')
+  const ops: string[] = []
+  await a.pad.step(raw(0, 1, 109), async (op) => {
+    ops.push(op)
+    if (op === 'all') return raw(0, 1, 109)
+    if (op === 'state') return ['stop']
+    if (op === 'start_speed') return [2.5]
+    return ['uncertain']
+  })
+  a.advance(18000)
+  const check = async (first: number, second: number) =>
+    a.pad.verifyLaunch(raw(2.5, 1, first), async (op) => {
+      ops.push(op)
+      a.advance(1000)
+      return op === 'state' ? ['run'] : raw(2.5, 1, second)
+    })
+  assert.equal((await check(124, 124))?.retry, true)
+  a.advance(4000)
+  assert.equal((await check(130, 132))?.baseline, 109)
+  assert.deepEqual(ops.slice(ops.indexOf('run')), [
+    'run',
+    'state',
+    'all',
+    'state',
+    'all',
+  ])
 })

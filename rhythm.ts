@@ -27,6 +27,8 @@ export interface Entry {
   speed?: number
 }
 const drinkIntervalMs = 20 * 60 * 1000
+// 停止请求发出后，最多等待这么久来重连并确认停稳。
+const stopCheckSeconds = 120
 
 // 旧版本的连点保留在原始日志中。统计、导出和下次允许记录的时间只看有效点击。
 export function countedEntries(entries: Entry[]) {
@@ -44,9 +46,9 @@ interface WalkHold {
   total: number
   device: number
   plan: 'walk' | 'flow'
-  legacy?: boolean
 }
 export interface Saved {
+  launchDiagnostics?: { at: number; detail: string }[]
   steps?: StepLog
   selection?: 'seat' | 'walk' | 'flow'
   activeWalk?: WalkHold & { baseline: number; flowStarted: boolean }
@@ -74,31 +76,11 @@ export function initial(): Saved {
     day: '',
   }
 }
-// 旧版中断时只写入了分段记录。只对最后一条断线事件尝试匹配设备停机秒数。
-function recentInterruption(entries: Entry[]): WalkHold | undefined {
-  const last = entries.at(-1)
-  if (last?.kind !== 'warn' || last.label !== '中断，请确认停机') return
-  let start = last.start
-  for (let i = entries.length - 2; i >= 0; i--) {
-    const e = entries[i]
-    if (e.kind !== 'walk' || Math.abs(e.end - start) > 15000) break
-    start = e.start
-  }
-  const seconds = Math.round((last.start - start) / 1000)
-  if (seconds > 0)
-    return {
-      at: last.start,
-      device: seconds,
-      total: seconds,
-      plan: 'walk',
-      legacy: true,
-    }
-}
 export function createRhythm(
   saved: Saved,
   now: number,
-  alert: (title: string, body: string) => void,
-  resumeBreakAt?: number,
+  // urgent 表示锁屏时也要送达，用于与走步带安全有关的提醒。
+  alert: (title: string, body: string, urgent?: boolean) => void,
 ) {
   const prefs = saved.prefs
   const lastDrink = countedEntries(saved.entries).findLast(
@@ -126,6 +108,8 @@ export function createRhythm(
   let hint = '正在连接走步机',
     check = newTimer(),
     awaiting = false,
+    stopUnread = false,
+    canArm = false,
     notified = false
   let remindedAt = 0,
     warning = 0,
@@ -194,7 +178,8 @@ export function createRhythm(
       plan === 'flow' &&
       phase === 'walk' &&
       done &&
-      (awaiting || (flowStarted && elapsed >= 1800))
+      flowStarted &&
+      (awaiting || elapsed >= 1800)
     flowStarted = false
     next = plan === 'seat' || continueSeated ? 'seat' : 'walk'
     const long = done && saved.rounds % 4 === 0
@@ -207,39 +192,6 @@ export function createRhythm(
       minutes +
         ' 分钟 · 看看远处，轻轻完整眨眼几次' +
         (continueSeated ? '，随后自动开始坐姿专注' : ''),
-    )
-  }
-  // 更新应用时只接续明确指定且已确认停稳的这次休息，正常启动不接续。
-  const checkpointBreak = saved.entries.at(-1)
-  if (
-    resumeBreakAt !== undefined &&
-    plan === 'flow' &&
-    checkpointBreak?.kind === 'break' &&
-    checkpointBreak.start === resumeBreakAt &&
-    saved.entries.some(
-      (e) => e.kind === 'confirmed' && e.start === resumeBreakAt,
-    ) &&
-    now >= checkpointBreak.end &&
-    now - resumeBreakAt < breakSeconds() * 1000
-  ) {
-    phase = 'break'
-    start = resumeBreakAt
-    duration = breakSeconds()
-    next = 'seat'
-    continueSeated = true
-    const drink = saved.entries.findLast((entry) =>
-      ['reminder', 'water', 'snooze'].includes(entry.kind),
-    )
-    if (drink?.kind === 'reminder' && waterReminderDue(10)) {
-      notified = true
-      remindedAt = saved.hydration
-    }
-    saved.entries.pop()
-  }
-  function breakSeconds() {
-    return (
-      (saved.rounds > 0 && saved.rounds % 4 === 0 ? prefs.long : prefs.rest) *
-      60
     )
   }
   function finishBreak(locked: boolean) {
@@ -264,13 +216,20 @@ export function createRhythm(
   }
   // 已读到起步运动后允许短暂丢包，发令和停机确认仍单独处理。
   function maxGap() {
+    if (awaiting || stopUnread) return stopCheckSeconds
     return reconnecting && phase === 'walk' && elapsed < 1695 ? 45 : 15
   }
   function readFailed(time: number) {
     now = time
-    if (!online || phase !== 'walk' || awaiting) {
+    if (!online || phase !== 'walk') {
       disconnect()
       return
+    }
+    // 停止请求已发出但没读到结果。立即提示并保留本轮，重连后只读确认，不补发指令。
+    if (awaiting) {
+      awaiting = false
+      stopUnread = true
+      warnStop()
     }
     reconnecting = true
     if (time < lastReading || time - lastReading > maxGap() * 1000)
@@ -321,7 +280,7 @@ export function createRhythm(
     else if (phase === 'break' && now - start >= duration * 1000)
       finishBreak(locked)
   }
-  let pending = saved.hold ?? recentInterruption(saved.entries)
+  let pending = saved.hold
   function hold(): WalkHold {
     return {
       at: now,
@@ -339,14 +298,31 @@ export function createRhythm(
     savedSeat = 0
     saved.hold = hold()
     if (!quiet && !reconnecting)
-      alert('走步已暂停', '本轮进度已保留。回来站稳后点「继续走步」。')
+      alert(
+        '走步已暂停',
+        '本轮进度已保留。回来站稳后点「继续走步」。',
+        true,
+      )
+  }
+  function warnStop() {
+    add('warn', '停机未确认')
+    alert('停机未确认', '未能确认走步带已停止，请检查设备。', true)
+  }
+  function warnAutoLost() {
+    alert(
+      '自动停机已失效',
+      '无法确认本轮走步状态，不会自动停机，请手动停机。',
+      true,
+    )
   }
   function disconnect(end = now) {
     const active = phase === 'walk' || awaiting
     if (active) interruptedWalk = true
     if (online) delete saved.activeWalk
     const stopping = awaiting
+    const lostAuto = phase === 'walk' && !stopping && (auto || ramping)
     reconnecting = false
+    stopUnread = false
     if (phase === 'walk') {
       if ((auto || ramping) && !awaiting && elapsed > 0 && elapsed < 1790) {
         pending = hold()
@@ -362,10 +338,9 @@ export function createRhythm(
     ramping = false
     check = newTimer()
     hint = '设备离线 · 正在重连'
-    if (active) {
-      add('warn', stopping ? '停机未确认' : '运动读数中断')
-      if (stopping) alert('停机未确认', '未能确认走步带已停止，请检查设备。')
-    }
+    if (stopping) warnStop()
+    else if (active) add('warn', '运动读数中断')
+    if (lostAuto) warnAutoLost()
   }
   function sample(
     raw: unknown,
@@ -404,7 +379,7 @@ export function createRhythm(
         !s.speed &&
         now >= h.at &&
         now - h.at <= 1800000 &&
-        (matching || (!h.legacy && s.elapsed === 0))
+        (matching || s.elapsed === 0)
       ) {
         const total = h.total + (matching ? extra : 0)
         if (
@@ -414,7 +389,7 @@ export function createRhythm(
           Number.isSafeInteger(h.device) &&
           h.device >= 0
         ) {
-          plan = h.plan
+          plan = saved.selection ?? h.plan
           elapsed = total
           offset = h.total - h.device
           pauseWalk(true)
@@ -446,6 +421,7 @@ export function createRhythm(
       interruptedWalk || (lastReading === 0 && plan === 'flow' && s.speed > 0)
     interruptedWalk = false
     const was = phase === 'walk'
+    const wasAuto = auto
     const resuming = pausedWalk && s.speed > 0 && fromApp
     if (
       !was &&
@@ -460,7 +436,7 @@ export function createRhythm(
       add('timer', '重连已核实本次启动')
     } else if (restore && h) {
       check = newTimer(h)
-      plan = h.plan
+      plan = saved.selection ?? h.plan
       flowStarted = h.flowStarted
       baseline = h.baseline
       offset = h.total - h.device
@@ -496,12 +472,15 @@ export function createRhythm(
         baseline,
         restore ? 90 : gap,
         // 只对断线前已确认起步、重连后秒数连续的同一段延长速度确认窗口。
-        ramping && reconnecting && fromApp && s.speed === 2.5,
+        (verifiedBaseline !== undefined || (ramping && reconnecting)) &&
+          fromApp &&
+          s.speed === 2.5,
       )
     } catch {
       disconnect(lastReading)
       return false
     }
+    canArm = signal === 'waiting'
     deviceSteps = readSteps(raw)
     if (deviceSteps !== undefined)
       recordSteps(stepLog, dateKey(now), deviceSteps, s.elapsed, s.speed > 0)
@@ -519,10 +498,12 @@ export function createRhythm(
           pauseWalk()
         } else {
           finish(elapsed >= 1795 || awaiting)
+          if (stopUnread) add('confirmed', '重连后确认已停稳')
         }
       }
       auto = false
       ramping = false
+      stopUnread = false
       speed = 0
       warning = 0
       reconnecting = false
@@ -538,8 +519,7 @@ export function createRhythm(
     if (!was || elapsed < oldWalk || (was && now - sampleTime > gap * 1000)) {
       if (was) close(sampleTime)
       else close()
-      if (!resuming && !was && !(plan === 'flow' && (rejoined || fromApp)))
-        plan = 'walk'
+      // 运动来源决定后续流程，设备读数不能改写用户选中的办公模式。
       if (!restore && (!rejoined || fromApp))
         flowStarted = fromApp && plan === 'flow'
       pausedWalk = false
@@ -573,9 +553,20 @@ export function createRhythm(
       )
     } else if (!was && signal === 'ignore' && prefs.stop) {
       add('timer', '未确认新起步 · 仅记录走步时间')
+      diagnose(
+        '仅记录 · 模式 ' +
+          plan +
+          ' · 设备秒数 ' +
+          s.elapsed +
+          ' · 速度 ' +
+          s.speed,
+      )
     }
     if (signal === 'cancel' || signal === 'ignore' || !prefs.stop) {
-      if (auto) add('warn', '运动计时不连续')
+      if (wasAuto) {
+        add('warn', '运动计时不连续')
+        warnAutoLost()
+      }
       auto = false
     }
     if (auto && signal !== 'due')
@@ -588,11 +579,11 @@ export function createRhythm(
           ? '正在确认起步速度'
           : '正在记录走步时间'
     if (auto && elapsed >= 1740 && elapsed < 1790 && warning < 1) {
-      alert('还有 1 分钟', '走步带即将减速，请留意脚下。')
+      alert('还有 1 分钟', '走步带即将减速，请留意脚下。', true)
       warning = 1
     }
     if (auto && elapsed >= 1790 && elapsed < 1800 && warning < 2) {
-      alert('即将满 30 分钟', '即将自动停机，请保持步态。')
+      alert('即将满 30 分钟', '即将自动停机，请保持步态。', true)
       warning = 2
     }
     if (elapsed >= 1800 && !awaiting && warning < 3) {
@@ -616,7 +607,7 @@ export function createRhythm(
     add(ok ? 'confirmed' : 'warn', ok ? '已确认自动停机' : '停机未确认')
     if (!ok) {
       hint = '停机未确认'
-      alert('停机未确认', '请立即检查走步带是否已停稳。')
+      alert('停机未确认', '请立即检查走步带是否已停稳。', true)
     }
   }
   function action(key: string, v?: number | boolean, clickedAt = now) {
@@ -640,7 +631,13 @@ export function createRhythm(
       return
     }
     if (key === 'sound' || key === 'stop') {
+      const reopened = key === 'stop' && v === true && !prefs.stop
       if (typeof v === 'boolean') prefs[key] = v
+      if (reopened && phase === 'walk' && !awaiting && !canArm)
+        alert(
+          '本轮不会自动停机',
+          '自动停机从下一轮走步开始生效，本轮请手动停机。',
+        )
       if (!prefs.stop) delete saved.activeWalk
       if (!prefs.stop && auto) {
         auto = false
@@ -755,6 +752,16 @@ export function createRhythm(
       rounds: saved.rounds,
     }
   }
+  // 收到有效读数但还需复核时，恢复停止按钮，不提前开始计时。
+  function launchReading(time: number) {
+    lastReading = time
+    online = true
+  }
+  function diagnose(detail: string, at = now) {
+    const log = (saved.launchDiagnostics ??= [])
+    log.push({ at, detail })
+    if (log.length > 100) log.splice(0, log.length - 100)
+  }
   function checkpoint() {
     if (phase !== 'ready' && now > start) {
       return {
@@ -781,6 +788,8 @@ export function createRhythm(
     confirm,
     disconnect,
     readFailed,
+    diagnose,
+    launchReading,
     isRamping: () => ramping,
     checkpoint,
   }

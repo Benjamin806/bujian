@@ -16,16 +16,22 @@ def fail(message):
     sys.exit(message)
 
 
+def need_setup(message):
+    """重试无法解决、需要用户处理的问题。应用凭退出码 3 把原因显示在设备卡片上。"""
+    print(message, file=sys.stderr, flush=True)
+    sys.exit(3)
+
+
 def connect():
-    stage = "读取 macOS 钥匙串"
+    stage = "读取配对信息"
     try:
         stored = Keyring().get_password("WalkingPad A1 LAN", "local-pad")
         if not stored:
-            fail("尚未授权 WalkingPad，请先在本机完成配对。")
+            need_setup("尚未配对，请先运行重新授权")
         config = json.loads(stored)
         address = ipaddress.IPv4Address(config["ip"])
         if not address.is_private or address.is_loopback or address.is_link_local:
-            fail("连接地址不是局域网地址。")
+            need_setup("保存的地址无效，请重新授权")
         stage = "核对走步机型号"
         pad = Device(str(address), config["token"], timeout=4)
         model = pad.info().model
@@ -33,9 +39,11 @@ def connect():
             "ksmb.walkingpad.v1",
             "ksmb.walkingpad.v3",
         ):
-            fail("设备型号不匹配，已停止。")
+            need_setup("走步机型号不符，请重新授权")
         return pad, model
     except Exception as exc:
+        if stage == "读取配对信息":
+            need_setup("读取配对信息失败，请重新授权")
         fail(f"{stage}失败（{type(exc).__name__}）。请检查网络和设备授权。")
 
 
