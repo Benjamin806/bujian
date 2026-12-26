@@ -119,6 +119,50 @@ test('M 档核对完毕立即发出启动，不额外等待或重复发送', asy
   await a.poll()
   assert.equal(a.ops.filter((op) => op === 'run').length, 1)
 })
+test('停稳确认过期被拦下时，在原期限内重新核对，启动最多发一次', async () => {
+  for (const op of ['manual', 'preset', 'run']) {
+    const a = simulation()
+    a.preset()
+    let blocked = 0
+    const q = async (name: string) => {
+      if (name === op && !blocked) {
+        blocked++
+        return ['blocked']
+      }
+      return a.q(name)
+    }
+    a.press('startWalk')
+    for (let i = 0; i < 6; i++) await a.pad.step(await q('all'), q)
+    assert.equal(blocked, 1)
+    assert.deepEqual(
+      a.ops.filter((x) => !['state', 'all', 'start_speed'].includes(x)),
+      ['manual', 'preset', 'run'],
+    )
+    assert.equal(a.pad.view().control, 'idle')
+    assert.deepEqual(a.messages, [])
+  }
+})
+test('一直被拦下时到点击期限为止，期间可取消，锁屏也会撤销', async () => {
+  for (const reason of ['timeout', 'cancel', 'lock']) {
+    const a = simulation()
+    const q = async (name: string) =>
+      name === 'run' ? (a.ops.push(name), ['blocked']) : a.q(name)
+    a.press('startWalk')
+    while (!a.ops.includes('run')) await a.pad.step(await q('all'), q)
+    assert.equal(a.pad.view().control, 'prepare')
+    if (reason === 'cancel') a.press('cancel')
+    if (reason === 'lock') a.pad.heartbeat({ locked: true })
+    const count = a.ops.filter((x) => x === 'run').length
+    for (let i = 0; i < 12; i++) await a.pad.step(await q('all'), q)
+    assert.equal(a.pad.view().control, 'idle')
+    assert.deepEqual(
+      a.messages,
+      reason === 'timeout' ? ['未能及时确认，启动已取消。'] : [],
+    )
+    if (reason !== 'timeout')
+      assert.equal(a.ops.filter((x) => x === 'run').length, count)
+  }
+})
 test('最后一次读回时锁屏、取消或走步带已转动都不会发出启动', async () => {
   for (const reason of ['lock', 'cancel', 'moving']) {
     const a = simulation()

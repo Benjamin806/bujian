@@ -207,18 +207,16 @@ function request(key: string, value: number) {
   const { speed } = app.snapshot()
   const before = pad.view().control
   pad.request(key, app.snapshot(), value)
-  // 关闭窗口也会发取消，没有待取消的启动时不记录。
   const accepted = pad.view().control !== before
-  if (accepted || key !== 'cancel')
-    app.diagnose(
-      '点击' +
-        operations[key] +
-        ' · ' +
-        speed +
-        ' km/h' +
-        (accepted ? '' : ' · 未受理'),
-      Date.now(),
-    )
+  app.diagnose(
+    '点击' +
+      operations[key] +
+      ' · ' +
+      speed +
+      ' km/h' +
+      (accepted ? '' : ' · 未受理'),
+    Date.now(),
+  )
 }
 process.once('SIGTERM', quit)
 process.once('SIGINT', quit)

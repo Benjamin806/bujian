@@ -127,6 +127,38 @@ test('准备启动时登记喝水不取消启动', { concurrency: true }, async 
     await a.close()
   }
 })
+test('停稳确认过期时自动重新核对，不打扰用户，启动只发一次', async () => {
+  const a = launch(
+    device.replace(
+      "if (op === 'run') process.stderr.write('run')",
+      `if (op === 'run' && !globalThis.blocked) {
+    globalThis.blocked = true
+    console.log('["blocked"]')
+    continue
+  }`,
+    ),
+  )
+  try {
+    await a.until(() => a.last()?.online === true, '未连接')
+    a.send({ key: 'startWalk' })
+    const log = () =>
+      JSON.parse(
+        readFileSync(join(a.folder, 'journal.json'), 'utf8'),
+      ).launchDiagnostics.map((entry: { detail: string }) => entry.detail)
+    await a.until(
+      () => a.last()?.control === 'starting' && log().includes('启动已应答'),
+      '没有重新启动',
+    )
+    assert.equal(
+      log().filter((x: string) => x === '停稳确认已过期，未发送，重新核对')
+        .length,
+      1,
+    )
+    assert.equal(a.messages.filter((m) => m.title).length, 0)
+  } finally {
+    await a.close()
+  }
+})
 test('需要用户处理的连接问题显示具体原因，普通断线不显示', async () => {
   for (const [code, expected] of [
     [3, '尚未配对，请先运行重新授权'],

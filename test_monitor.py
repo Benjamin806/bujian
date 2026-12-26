@@ -1,6 +1,7 @@
 """用模拟走步机验证指令边界。不会读取钥匙串或访问网络。"""
 
 import io
+import json
 import unittest
 from unittest.mock import Mock, patch, call
 import monitor
@@ -117,6 +118,41 @@ class TestOffice(unittest.TestCase):
             [[2.5], ["stop"], ["mode:2", "sp:0", "time:0"]],
         ]:
             self.assertFalse(self.requests("start_speed\nstate\nall\nrun\n", bad))
+
+    def test_expired(self):
+        """读取重试拖过停稳确认的有效期时，返回 blocked，不向设备发送。"""
+        steps = ["start_speed", "state", "all", "run"]
+        replies = [[2.5], ["stop"], ["mode:1", "sp:0.0", "time:0"], ["ok"]]
+        for slow, expected in [(0, "sent"), (1, "blocked"), (2, "blocked")]:
+            now = [100.0]
+            pad = Mock()
+
+            def send(method, value, retry_count):
+                index = pad.send.call_count - 1
+                now[0] += 4.1 if index == slow else 0.1
+                return replies[index]
+
+            def wait(seconds):
+                now[0] += seconds
+
+            pad.send.side_effect = send
+            output = io.StringIO()
+            with (
+                patch.object(
+                    monitor, "connect", return_value=(pad, "ksmb.walkingpad.v1")
+                ),
+                patch("time.sleep", wait),
+                patch("time.monotonic", lambda: now[0]),
+                patch("fcntl.flock"),
+                patch("sys.argv", ["monitor.py", "--office"]),
+                patch("sys.stdin", io.StringIO("\n".join(steps))),
+                patch("sys.stdout", output),
+            ):
+                monitor.main()
+            self.assertEqual(
+                output.getvalue().splitlines()[-1], json.dumps([expected])
+            )
+            self.assertEqual(pad.send.call_count, 4 if expected == "sent" else 3)
 
     def test_speed(self):
         moving = ["mode:1", "sp:2.5", "time:20"]

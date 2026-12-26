@@ -7,7 +7,7 @@ final class Window: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class Host: NSObject, NSApplicationDelegate {
     let root = Bundle.main.bundleURL.deletingLastPathComponent()
     let bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let task = Process(), input = Pipe(), output = Pipe()
@@ -40,7 +40,7 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel=Window(contentRect:NSMakeRect(0,0,748,600),styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         panel.title="步间";panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true
         panel.isMovableByWindowBackground=true
-        panel.contentView=NSHostingView(rootView:Dashboard().environmentObject(model));panel.isReleasedWhenClosed=false;panel.center();panel.delegate=self
+        panel.contentView=NSHostingView(rootView:Dashboard().environmentObject(model));panel.isReleasedWhenClosed=false;panel.center()
         panel.setFrameAutosaveName("BujianNative")
         if !CommandLine.arguments.contains("--background"){show()}
         if preview {
@@ -161,7 +161,6 @@ final class Host: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else {show()}
     }
     @objc func stopWalk(){model.cmd(model.state.preparing ? "cancel" : "halt")}
-    func windowWillClose(_ notification:Notification){model.cmd("cancel")}
     @objc func quit(){ NSApp.terminate(nil) }
     func applicationShouldHandleReopen(_ application:NSApplication,hasVisibleWindows:Bool)->Bool{show();return true}
     func applicationWillTerminate(_ notification:Notification) {

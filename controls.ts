@@ -2,6 +2,7 @@ import { parseStats } from './status.ts'
 
 type Stage = 'idle' | 'prepare' | 'starting' | 'adjust' | 'stopping' | 'standby'
 type Query = (op: string) => Promise<unknown>
+const expired = '停稳确认已过期，未发送，重新核对'
 export function controls(
   notify: (text: string) => void,
   clock = Date.now,
@@ -121,6 +122,15 @@ export function controls(
     return true
   }
   const first = (data: unknown) => (Array.isArray(data) ? data[0] : undefined)
+  // 读取重试会让停稳确认过期，适配层此时返回 blocked，指令没有发出，不计入次数。
+  async function sendOnce(op: string, q: Query, count: number) {
+    const token = epoch,
+      before = attempts
+    attempts = count
+    if (first(await q(op)) !== 'blocked' || epoch !== token) return
+    attempts = before
+    diagnose(expired)
+  }
   async function step(
     raw: unknown,
     q: Query,
@@ -263,11 +273,11 @@ export function controls(
       return
     }
     if (current.mode !== 1) {
-      if (attempts++) {
+      if (attempts) {
         reset('未能切换至 M 档。')
         return
       }
-      await q('manual')
+      await sendOnce('manual', q, 1)
       return
     }
     if (speed !== 2.5) {
@@ -275,10 +285,10 @@ export function controls(
         reset('起步速度未确认。')
         return
       }
-      attempts = 2
-      await q('preset')
+      await sendOnce('preset', q, 2)
       return
     }
+    const limit = deadline
     stage = 'starting'
     launch = {
       at: clock(),
@@ -290,10 +300,16 @@ export function controls(
     deadline = launch.at + 14000
     const reply = first(await q('run'))
     if (epoch !== token) return
+    if (reply === 'blocked') {
+      // 启动没有发出，回到准备阶段，在原点击期限内重新核对。
+      stage = 'prepare'
+      launch = undefined
+      deadline = limit
+      diagnose(expired)
+      return
+    }
     diagnose(reply === 'sent' ? '启动已应答' : '启动应答不确定')
     if (reply !== 'sent') launch.verify = true
-    if (reply === 'blocked' && view().control === 'starting')
-      reset('启动被取消，请核对走步机。')
   }
   // 未发 run 时只重做检查，仍受原点击期限、锁屏、取消和心跳保护。
   function recoverConnection() {
