@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct Settings: Decodable {
-    var focus=25, rest=5, long=15, drink=30, idle=5
+    var focus=25, rest=5, long=15, drink=30, idle=5, nudge=10
     var sound=true, stop=true
 }
 struct Moment: Decodable {

@@ -81,7 +81,7 @@ struct Preferences:View {
             Picker(title,selection:Binding(get:{val},set:{model.cmd(key,$0)})){
                 ForEach(values,id:\.self){v in Text(v==0 ? "关闭":"\(v) 分钟").tag(v)}
             }.labelsHidden().frame(width:125)
-        }.frame(height:54)
+        }.frame(height:49)
     }
     func toggle(_ key:String,_ value:Bool)->some View{
         Toggle(key=="sound" ? "提示音":"自动停机",isOn:Binding(get:{value},set:{model.cmd(key,$0)})).toggleStyle(.switch).labelsHidden()
@@ -95,6 +95,7 @@ struct Preferences:View {
                 setting("长休息","每天每完成 4 轮后","long",p.long,[10,15,20,25]);Divider()
                 setting("喝水提醒","只计算专注和走步时间，按需饮用","drink",p.drink,[0,30,45,60,90]);Divider()
                 setting("无操作时暂离","仅坐姿专注时检测，回来后手动继续","idle",p.idle,[0,3,5,10,15]);Divider()
+                setting("未开始时提醒","在电脑前但没有计时，最多提醒 3 次","nudge",p.nudge,[0,5,10,15,30]);Divider()
                 HStack{
                     Text("提示音").font(.headline);Spacer()
                     Button("试听"){model.cmd("test")};toggle("sound",p.sound)

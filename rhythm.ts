@@ -8,6 +8,7 @@ export const defaults = {
   long: 15,
   drink: 30,
   idle: 5,
+  nudge: 10,
   sound: true,
   stop: true,
 }
@@ -17,6 +18,7 @@ export const ranges = {
   long: [10, 15, 20, 25],
   drink: [0, 30, 45, 60, 90],
   idle: [0, 3, 5, 10, 15],
+  nudge: [0, 5, 10, 15, 30],
 }
 export type Phase = 'ready' | 'seat' | 'walk' | 'break' | 'away'
 export interface Entry {
@@ -82,7 +84,8 @@ export function createRhythm(
   // urgent 表示锁屏时也要送达，用于与走步带安全有关的提醒。
   alert: (title: string, body: string, urgent?: boolean) => void,
 ) {
-  const prefs = saved.prefs
+  // 旧记录里没有后来新增的设置，用默认值补齐。
+  const prefs = (saved.prefs = { ...defaults, ...saved.prefs })
   const lastDrink = countedEntries(saved.entries).findLast(
     (entry) => entry.kind === 'water',
   )
@@ -111,6 +114,10 @@ export function createRhythm(
     stopUnread = false,
     canArm = false,
     notified = false
+  // 在电脑前但没有计时的连续秒数，以及这段时间里已提醒的次数。
+  let unstarted = 0,
+    nudges = 0,
+    nudgeStart = now
   let remindedAt = 0,
     warning = 0,
     awayKind = '暂离',
@@ -235,7 +242,48 @@ export function createRhythm(
     if (time < lastReading || time - lastReading > maxGap() * 1000)
       disconnect(lastReading, '重连超时')
   }
-  function tick(time: number, idle: number, locked = false) {
+  function nudge() {
+    if (phase === 'ready')
+      alert(
+        next === 'walk' ? '还没开始走步' : '还没开始专注',
+        next === 'walk'
+          ? '打开步间，站稳后点击开始。'
+          : '打开步间，点击开始坐姿专注。',
+      )
+    else
+      alert(
+        pausedWalk ? '走步还在暂停' : '计时还在暂停',
+        pausedWalk
+          ? '站稳后点「继续走步」，不走了可点「结束本轮」。'
+          : '打开步间，点「我回来了」继续。',
+      )
+  }
+  // 忘记开始、忘记续走或回来后忘记恢复时提醒。离开过或状态变化后重新计算。
+  function checkUnstarted(idle: number, skip: boolean) {
+    const waiting = phase === 'ready' || phase === 'away'
+    if (!waiting || skip || idle >= 300 || start !== nudgeStart) {
+      unstarted = nudges = 0
+      nudgeStart = start
+      return
+    }
+    unstarted += (now - last) / 1000
+    if (
+      !prefs.nudge ||
+      nudges >= 3 ||
+      idle >= 60 ||
+      unstarted < prefs.nudge * 60
+    )
+      return
+    unstarted = 0
+    nudges++
+    nudge()
+  }
+  function tick(
+    time: number,
+    idle: number,
+    locked = false,
+    launching = false,
+  ) {
     now = time
     const delta = (now - last) / 1000
     if (delta > 15 || delta < 0) {
@@ -276,6 +324,7 @@ export function createRhythm(
         )
       }
     }
+    checkUnstarted(idle, locked || launching)
     last = now
     if (phase === 'seat' && now - start >= duration * 1000) finish(true)
     else if (phase === 'break' && now - start >= duration * 1000)
@@ -661,6 +710,7 @@ export function createRhythm(
     if (typeof v === 'number' && Object.hasOwn(ranges, key)) {
       const name = key as keyof typeof ranges
       if (ranges[name].includes(v)) prefs[name] = v
+      if (name === 'nudge') unstarted = 0
       if (name === 'drink') {
         notified = false
         saved.hydration = 0

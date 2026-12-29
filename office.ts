@@ -187,7 +187,9 @@ function publish(force = false) {
 }
 function tick() {
   if (pad.expireLaunch()) app.disconnect()
-  app.tick(Date.now(), idle, locked)
+  // 静止时自动待机不算启动，不影响未开始提醒。
+  const launching = ['prepare', 'starting'].includes(pad.view().control)
+  app.tick(Date.now(), idle, locked, launching)
   publish()
 }
 function quit() {
