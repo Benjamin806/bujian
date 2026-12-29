@@ -114,9 +114,10 @@ export function createRhythm(
     stopUnread = false,
     canArm = false,
     notified = false
-  // 在电脑前但没有计时的连续秒数，以及这段时间里已提醒的次数。
-  let unstarted = 0,
+  // 空档：在电脑前但没有计时的连续秒数。另记本段已提醒的次数和上次提醒时的空档。
+  let gap = 0,
     nudges = 0,
+    nudgedAt = 0,
     nudgeStart = now
   let remindedAt = 0,
     warning = 0,
@@ -258,23 +259,27 @@ export function createRhythm(
           : '打开步间，点「我回来了」继续。',
       )
   }
-  // 忘记开始、忘记续走或回来后忘记恢复时提醒。离开过或状态变化后重新计算。
-  function checkUnstarted(idle: number, skip: boolean) {
-    const waiting = phase === 'ready' || phase === 'away'
-    if (!waiting || skip || idle >= 300 || start !== nudgeStart) {
-      unstarted = nudges = 0
+  // 忘记开始、忘记续走或回来后忘记恢复时提醒。离开过或开始计时后，空档清零。
+  function updateGap(idle: number, left: boolean, launching: boolean) {
+    if ((phase !== 'ready' && phase !== 'away') || left || idle >= 300) {
+      gap = nudges = nudgedAt = 0
+      return
+    }
+    gap += (now - last) / 1000
+    if (launching || start !== nudgeStart) {
+      nudges = 0
+      nudgedAt = gap
       nudgeStart = start
       return
     }
-    unstarted += (now - last) / 1000
     if (
       !prefs.nudge ||
       nudges >= 3 ||
       idle >= 60 ||
-      unstarted < prefs.nudge * 60
+      gap - nudgedAt < prefs.nudge * 60
     )
       return
-    unstarted = 0
+    nudgedAt = gap
     nudges++
     nudge()
   }
@@ -286,7 +291,8 @@ export function createRhythm(
   ) {
     now = time
     const delta = (now - last) / 1000
-    if (delta > 15 || delta < 0) {
+    const jumped = delta > 15 || delta < 0
+    if (jumped) {
       if (phase === 'walk') disconnect(lastReading, '电脑休眠或时钟跳变')
       if (phase === 'seat' || phase === 'break') away('电脑休眠', last)
       if (phase === 'ready') start = now
@@ -324,7 +330,7 @@ export function createRhythm(
         )
       }
     }
-    checkUnstarted(idle, locked || launching)
+    updateGap(idle, locked || jumped, launching)
     last = now
     if (phase === 'seat' && now - start >= duration * 1000) finish(true)
     else if (phase === 'break' && now - start >= duration * 1000)
@@ -710,7 +716,7 @@ export function createRhythm(
     if (typeof v === 'number' && Object.hasOwn(ranges, key)) {
       const name = key as keyof typeof ranges
       if (ranges[name].includes(v)) prefs[name] = v
-      if (name === 'nudge') unstarted = 0
+      if (name === 'nudge') nudgedAt = gap
       if (name === 'drink') {
         notified = false
         saved.hydration = 0
@@ -806,6 +812,7 @@ export function createRhythm(
       auto,
       awaiting,
       awayKind,
+      gap: Math.floor(gap),
       waterDue: notified,
       waterCooldown: Math.max(0, Math.ceil((nextDrinkAt - now) / 1000)),
       waterLeft: notified

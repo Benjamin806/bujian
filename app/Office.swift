@@ -8,7 +8,7 @@ struct Moment: Decodable {
     var plan="flow", continueSeated=false
     var phase="ready", next="walk", hint="正在连接走步机", awayKind="暂离"
     var duration=1800.0, remaining=1800, elapsed=0, waterLeft=1800
-    var pausedWalk=false, segmentSeconds=0, waterCooldown=0
+    var pausedWalk=false, segmentSeconds=0, waterCooldown=0, gap=0
     var waterButtonTitle:String {
         if waterCooldown>0 {return "已喝水 · 还需 \((waterCooldown+59)/60) 分钟"}
         return "喝过了"
@@ -20,6 +20,9 @@ struct Moment: Decodable {
     var recordingOnly:Bool {phase=="walk" && !auto && !awaiting && control != "starting"}
     var clockSeconds:Int {recordingOnly ? elapsed : remaining}
     var preparing:Bool {control=="prepare"}
+    // 菜单栏显示没有计时的空档，超过提醒时间后变色。
+    var gapVisible:Bool {!preparing && control != "starting" && (pausedWalk || phase=="ready" && gap>0)}
+    var gapLate:Bool {gapVisible && prefs.nudge>0 && gap>=prefs.nudge*60}
     var busy:Bool {(control ?? "idle") != "idle" || awaiting}
     var deviceTitle:String{
         if !online{return problem ?? "等待设备连接"}
