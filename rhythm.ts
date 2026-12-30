@@ -31,6 +31,8 @@ export interface Entry {
 const drinkIntervalMs = 20 * 60 * 1000
 // 停止请求发出后，最多等待这么久来重连并确认停稳。
 const stopCheckSeconds = 120
+// 失联或退出后，最多间隔这么久仍可凭设备计时认出同一轮走步。
+const restoreSeconds = 90
 
 // 旧版本的连点保留在原始日志中。统计、导出和下次允许记录的时间只看有效点击。
 export function countedEntries(entries: Entry[]) {
@@ -230,7 +232,7 @@ export function createRhythm(
   function readFailed(time: number) {
     now = time
     if (!online || phase !== 'walk') {
-      disconnect()
+      disconnect(now, '重连超时')
       return
     }
     // 停止请求已发出但没读到结果。立即提示并保留本轮，重连后只读确认，不补发指令。
@@ -374,7 +376,8 @@ export function createRhythm(
   function disconnect(end = now, reason = '未能核实本次启动') {
     const active = phase === 'walk' || awaiting
     if (active) interruptedWalk = true
-    if (online) delete saved.activeWalk
+    // 只是太久没读到时保留进度，重连后凭设备计时核对是否同一轮。
+    if (reason !== '重连超时') delete saved.activeWalk
     const stopping = awaiting
     const lostAuto = phase === 'walk' && !stopping && (auto || ramping)
     reconnecting = false
@@ -461,8 +464,9 @@ export function createRhythm(
         }
       }
     }
-    // 只有上次确实在执行定时停机，且设备增量与退出时长吻合，才恢复同一轮。
-    const h = !lastReading ? saved.activeWalk : undefined
+    // 只有上次确实在执行定时停机，且设备增量与失联或退出时长吻合，才恢复同一轮。
+    const h = saved.activeWalk
+    const reopened = lastReading === 0
     delete saved.activeWalk
     const secondsAway = h ? (now - h.at) / 1000 : 0
     const delta = h ? s.elapsed - h.device : 0
@@ -473,7 +477,7 @@ export function createRhythm(
       s.mode === 1 &&
       s.speed > 0 &&
       secondsAway >= 0 &&
-      secondsAway <= 90 &&
+      secondsAway <= restoreSeconds &&
       delta >= 0 &&
       Math.abs(delta - secondsAway) <= 3 &&
       [h.device, h.total, h.baseline].every(Number.isSafeInteger) &&
@@ -535,7 +539,7 @@ export function createRhythm(
         raw,
         1800 - offset,
         baseline,
-        restore ? 90 : gap,
+        restore ? restoreSeconds : gap,
         // 只对断线前已确认起步、重连后秒数连续的同一段延长速度确认窗口。
         (verifiedBaseline !== undefined || (ramping && reconnecting)) &&
           fromApp &&
@@ -616,6 +620,13 @@ export function createRhythm(
           (1800 - offset) +
           ' 秒',
       )
+      // 失联时已请用户手动停机，恢复后要更正。
+      if (restore && !reopened)
+        alert(
+          '自动停机已恢复',
+          '已重新连上走步机，累计走满 30 分钟会自动停机。',
+          true,
+        )
     } else if (!was && signal === 'ignore' && prefs.stop) {
       add('timer', '未确认新起步 · 仅记录走步时间')
       diagnose(
@@ -663,6 +674,13 @@ export function createRhythm(
         add('command', '发送停止请求')
         return true
       }
+      // 本轮没有自动停机时到点提醒。刚失效的已在上面提醒过。
+      if (prefs.stop && !wasAuto)
+        alert(
+          '已走满 30 分钟',
+          '本轮不会自动停机，请手动停机。',
+          true,
+        )
     }
     return false
   }
@@ -827,6 +845,14 @@ export function createRhythm(
     lastReading = time
     online = true
   }
+  // 走步中失联，或失联不久仍可能接上同一轮。
+  function isRecovering() {
+    return (
+      phase === 'walk' ||
+      (saved.activeWalk !== undefined &&
+        now - saved.activeWalk.at <= restoreSeconds * 1000)
+    )
+  }
   function diagnose(detail: string, at = now) {
     const log = (saved.launchDiagnostics ??= [])
     log.push({ at, detail })
@@ -861,6 +887,7 @@ export function createRhythm(
     diagnose,
     launchReading,
     isRamping: () => ramping,
+    isRecovering,
     checkpoint,
   }
 }

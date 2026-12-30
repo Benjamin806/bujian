@@ -414,11 +414,11 @@ async function loop() {
       failures++
       publish()
     }
-    await sleep(
-      [300, 800, 1600, 3000, 5000, 10000, 20000][
-        Math.min(6, Math.max(0, failures - 1))
-      ],
-    )
+    // 走步时加快重连，赶在还能接上同一轮之前。
+    const delay = [300, 800, 1600, 3000, 5000, 10000, 20000][
+      Math.min(6, Math.max(0, failures - 1))
+    ]
+    await sleep(app.isRecovering() ? Math.min(delay, 2000) : delay)
   }
 }
 void loop()

@@ -349,14 +349,111 @@ test('持续失联只提醒一次自动停机失效，恢复时不补发指令�
   assert.deepEqual(a.notices, [])
   a.advance(1)
   a.readFailed(a.snapshot().now)
-  a.advance(10)
-  assert.equal(a.read(66), false)
+  a.advance(50)
+  assert.equal(a.read(106), false)
   assert.equal(a.snapshot().auto, false)
   a.readFailed(a.snapshot().now)
   a.advance(60)
   assert.deepEqual(a.notices, ['自动停机已失效'])
   assert.deepEqual(a.urgent, ['自动停机已失效'])
   assert.equal(a.snapshot().plan, 'flow')
+})
+test('失联 66 秒后设备计时接得上，恢复自动停机，满 30 分钟只停一次', () => {
+  const a = setup()
+  a.read(109, 0)
+  for (let t = 1; t <= 373; t++) {
+    a.advance(1)
+    a.read(109 + t)
+  }
+  a.advance(1)
+  a.readFailed(a.snapshot().now)
+  a.advance(50)
+  assert.deepEqual(a.notices, ['自动停机已失效'])
+  assert.equal(a.snapshot().phase, 'ready')
+  assert.ok(a.isRecovering())
+  a.advance(16)
+  assert.equal(a.read(109 + 441, 2.5, false), false)
+  assert.equal(a.snapshot().auto, true)
+  assert.equal(a.snapshot().elapsed, 441)
+  assert.deepEqual(a.notices, ['自动停机已失效', '自动停机已恢复'])
+  assert.deepEqual(a.urgent, a.notices)
+  for (let t = 442; t <= 1800; t++) {
+    a.advance(1)
+    assert.equal(a.read(109 + t, 2.5, false), t === 1800)
+  }
+  assert.equal(a.saved.entries.filter((e) => e.kind === 'command').length, 1)
+  assert.equal(a.notices.includes('已走满 30 分钟'), false)
+  a.read(1910, 0, false)
+  a.confirm(true)
+  assert.equal(a.snapshot().continueSeated, true)
+})
+test('失联后无法确认是同一轮时不恢复自动停机', () => {
+  for (const kind of [
+    'late',
+    'cleared',
+    'jump',
+    'mode',
+    'off',
+    'sleep',
+    'ending',
+  ]) {
+    const a = setup()
+    const before = kind === 'ending' ? 1690 : 100
+    a.read(0, 0)
+    for (let t = 10; t <= before; t += 10) {
+      a.advance(10)
+      a.read(t)
+    }
+    const now = a.snapshot().now
+    const away = kind === 'late' ? 91 : 60
+    if (kind === 'sleep') a.tick(now + away * 1000, 0)
+    else {
+      a.readFailed(now)
+      a.advance(away)
+    }
+    if (kind === 'off') {
+      a.action('stop', false)
+      a.action('stop', true)
+    }
+    const seconds =
+      kind === 'cleared' ? 5 : before + away + (kind === 'jump' ? 4 : 0)
+    a.sample(
+      ['mode:' + (kind === 'mode' ? 0 : 1), 'time:' + seconds, 'sp:2.5'],
+      a.snapshot().now,
+    )
+    assert.equal(a.snapshot().auto, false, kind)
+    assert.deepEqual(a.notices.filter((n) => n.startsWith('自动停机')), [
+      '自动停机已失效',
+    ])
+  }
+})
+test('没有自动停机的走步满 30 分钟提醒一次，关闭自动停机时不提醒', () => {
+  for (const stop of [true, false]) {
+    const a = setup()
+    a.action('drink', 0)
+    a.action('stop', stop)
+    a.read(600, 2.5, false)
+    for (let t = 610; t <= 2400; t += 10) {
+      a.advance(10)
+      assert.equal(a.read(t, t > 2000 ? 3 : 2.5, false), false)
+      assert.equal(a.notices.length, stop && t >= 1800 ? 1 : 0)
+    }
+    assert.deepEqual(a.urgent, stop ? ['已走满 30 分钟'] : [])
+  }
+})
+test('走步中失联时加快重连，超过 90 秒或没在走步时照常', () => {
+  const a = setup()
+  assert.equal(a.isRecovering(), false)
+  a.read(0, 0)
+  assert.equal(a.isRecovering(), false)
+  a.advance(10)
+  a.read(10)
+  a.readFailed(a.snapshot().now)
+  a.advance(90)
+  assert.equal(a.isRecovering(), true)
+  a.readFailed(a.snapshot().now)
+  a.advance(1)
+  assert.equal(a.isRecovering(), false)
 })
 test('丢包期间计时回退或跳变时撤销托管，不能接管另一轮', () => {
   for (const time of [2, 100, 300]) {
@@ -400,7 +497,7 @@ test('短暂掉线后读到已停稳只保留暂停进度，不弹窗', () => {
   assert.ok(a.snapshot().pausedWalk)
   assert.deepEqual(a.notices, [])
 })
-test('自动流程掉线后即使停机计时失效，仍保留模式且不再发手动停机提示', () => {
+test('自动流程掉线过久使停机计时失效后，仍保留模式，满 30 分钟提醒手动停机', () => {
   const a = setup()
   a.action('planFlow')
   a.read(0, 0)
@@ -409,15 +506,16 @@ test('自动流程掉线后即使停机计时失效，仍保留模式且不再�
     a.read(t)
   }
   a.readFailed(a.snapshot().now)
-  a.advance(60)
-  for (let t = 180; t <= 1800; t += 10) {
-    if (t > 180) a.advance(10)
+  a.advance(100)
+  for (let t = 220; t <= 1800; t += 10) {
+    if (t > 220) a.advance(10)
     assert.equal(a.read(t, 2.5, false), false)
     assert.equal(a.snapshot().plan, 'flow')
     assert.equal(a.snapshot().auto, false)
     assert.doesNotMatch(a.snapshot().hint, /手动|遥控器/)
   }
-  assert.deepEqual(a.notices, ['自动停机已失效'])
+  assert.deepEqual(a.notices, ['自动停机已失效', '已走满 30 分钟'])
+  assert.deepEqual(a.urgent, a.notices)
   a.read(1800, 0, false)
   assert.equal(a.snapshot().continueSeated, true)
   a.advance(300)
