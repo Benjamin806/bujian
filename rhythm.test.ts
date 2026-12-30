@@ -1027,6 +1027,63 @@ test('走步暂停、暂离和准备坐姿时提醒对应的操作', () => {
   seat.advance(610)
   assert.equal(seat.notices.at(-1), '还没开始专注')
 })
+test('未开始时暂停后不计空档也不提醒，取消暂停或开始后恢复', () => {
+  const a = setup()
+  a.advance(300)
+  a.action('mute', true)
+  assert.equal(a.snapshot().muted, true)
+  assert.equal(a.snapshot().gap, 0)
+  a.advance(3 * 3600)
+  // 离开不到 4 小时，例如看电影或吃饭，回来仍是暂停。
+  for (let i = 0; i < 3 * 360; i++) a.advance(10, 300 + i * 10)
+  a.advance(3600)
+  assert.equal(a.snapshot().muted, true)
+  assert.equal(a.snapshot().gap, 0)
+  assert.deepEqual(a.notices, [])
+  a.action('mute', false)
+  a.advance(610)
+  assert.deepEqual(a.notices, ['还没开始走步'])
+
+  for (const kind of ['seat', 'walk', 'launch', 'away']) {
+    const b = setup()
+    b.read(0, 0)
+    b.action('mute', true)
+    if (kind === 'walk') {
+      b.advance(10)
+      b.read(10)
+    } else if (kind === 'launch')
+      b.tick(b.snapshot().now + 1000, 0, false, true)
+    else b.action(kind)
+    assert.equal(b.snapshot().muted, false)
+    b.advance(1)
+    if (kind !== 'launch') b.action(kind === 'away' ? 'resume' : 'end')
+    assert.equal(b.snapshot().muted, false)
+  }
+})
+test('暂停后离开电脑满 4 小时再回来自动恢复提醒，计时中不能暂停', () => {
+  for (const kind of ['idle', 'lock', 'sleep']) {
+    const a = setup()
+    a.action('mute', true)
+    let now = a.snapshot().now
+    if (kind === 'sleep') a.tick((now += 5 * 3600000), 0)
+    else
+      for (let i = 0; i < 5 * 360; i++)
+        a.tick(
+          (now += 10000),
+          kind === 'idle' ? 300 + i * 10 : 0,
+          kind === 'lock',
+        )
+    assert.equal(a.snapshot().muted, true)
+    for (let i = 0; i < 61; i++) a.tick((now += 10000), 0)
+    assert.equal(a.snapshot().muted, false)
+    assert.deepEqual(a.notices, ['还没开始走步'])
+  }
+  const seat = setup()
+  seat.action('seat')
+  seat.action('mute', true)
+  seat.action('end')
+  assert.equal(seat.snapshot().muted, false)
+})
 test('计时、休息、锁屏、离开电脑、正在启动或关闭提醒时不提醒开始', () => {
   const a = setup()
   a.advance(1200, 60)

@@ -98,8 +98,8 @@ final class Host: NSObject, NSApplicationDelegate {
                 model.receive(row)
                 let phase=s["phase"] as? String ?? ""
                 let secs=model.state.gapVisible ? model.state.gap : model.state.clockSeconds
-                let label=model.state.pausedWalk ? "走步暂停" : ["seat":"专注","walk":model.state.recordingOnly ? "已走":"走步","break":"休息","away":"暂离","ready":model.state.gapVisible ? "未开始":"步间"][phase] ?? "步间"
-                let glyph=model.state.pausedWalk ? "pause.fill" : ["seat":"desktopcomputer","walk":"figure.walk","break":"cup.and.saucer","away":"door.left.hand.open","ready":"leaf"][phase] ?? "leaf"
+                let label=model.state.pausedWalk ? "走步暂停" : model.state.muted ? "已暂停" : ["seat":"专注","walk":model.state.recordingOnly ? "已走":"走步","break":"休息","away":"暂离","ready":model.state.gapVisible ? "未开始":"步间"][phase] ?? "步间"
+                let glyph=model.state.pausedWalk || model.state.muted ? "pause.fill" : ["seat":"desktopcomputer","walk":"figure.walk","break":"cup.and.saucer","away":"door.left.hand.open","ready":"leaf"][phase] ?? "leaf"
                 let preparing=model.state.preparing
                 let inUse=phase=="walk" || preparing || model.state.control=="starting"
                 menu.items[1].title=preparing ? "取消启动" : "停止走步"
@@ -112,7 +112,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 let icon=NSImage(systemSymbolName:glyph,accessibilityDescription:label)
                 // 菜单栏里 contentTintColor 会显示成黑色，图标和文字分别着色。
                 bar.button?.image=late ? icon?.withSymbolConfiguration(.init(paletteColors:[.systemOrange])) : icon
-                let due = s["waterDue"] as? Bool == true && phase != "away"
+                let due = s["waterDue"] as? Bool == true && phase != "away" && !model.state.muted
                 let time=phase=="ready" && !model.state.gapVisible ? "" : String(format:" %02d:%02d",secs/60,secs%60)
                 let ramping = model.state.control=="starting"
                 let offline = phase=="walk" && s["online"] as? Bool != true

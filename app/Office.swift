@@ -8,7 +8,7 @@ struct Moment: Decodable {
     var plan="flow", continueSeated=false
     var phase="ready", next="walk", hint="正在连接走步机", awayKind="暂离"
     var duration=1800.0, remaining=1800, elapsed=0, waterLeft=1800
-    var pausedWalk=false, segmentSeconds=0, waterCooldown=0, gap=0
+    var pausedWalk=false, muted=false, segmentSeconds=0, waterCooldown=0, gap=0
     var waterButtonTitle:String {
         if waterCooldown>0 {return "已喝水 · 还需 \((waterCooldown+59)/60) 分钟"}
         return "喝过了"
@@ -38,6 +38,7 @@ struct Moment: Decodable {
     var prefs=Settings()
     var walkNext:Bool { phase=="ready" && next=="walk" }
     var color:Color {
+        if muted {return .indigo}
         if walkNext || pausedWalk {return .green}
         switch phase {
         case "walk": return .green
@@ -47,6 +48,7 @@ struct Moment: Decodable {
         }
     }
     var title:String {
+        if muted {return "已暂停"}
         switch phase {
         case "seat":return "坐姿专注"
         case "walk":return recordingOnly ? "已走时长" : "走步办公"
@@ -56,6 +58,7 @@ struct Moment: Decodable {
         }
     }
     var symbol:String {
+        if muted {return "pause.fill"}
         switch phase {
         case "seat":return "desktopcomputer"
         case "walk":return "figure.walk"
@@ -65,6 +68,7 @@ struct Moment: Decodable {
         }
     }
     var tip:String {
+        if muted {return "不再提醒开始，也不计未开始时间"}
         switch phase {
         case "seat":return "下一步 · 放松肩颈，离开屏幕"
         case "walk":return hint
@@ -188,7 +192,7 @@ struct Today:View {
                         Button {model.cmd("water")} label:{
                             Label(s.waterButtonTitle,systemImage:"checkmark")
                         }.disabled(s.waterCooldown>0)
-                        if s.waterDue && s.phase != "away"{Button("稍后 10 分钟"){model.cmd("later")}}
+                        if s.waterDue && s.phase != "away" && !s.muted{Button("稍后 10 分钟"){model.cmd("later")}}
                         Spacer()
                         Text("今天 \(model.today.water) 次").foregroundStyle(.secondary)
                     }
@@ -237,7 +241,7 @@ struct Today:View {
     }
     var water:String{
         if s.prefs.drink==0{return "已关闭"}
-        if s.phase=="away"{return "已暂停"}
+        if s.phase=="away" || s.muted{return "已暂停"}
         if s.waterDue{return s.phase=="walk" ? "喝水时间到了":"按需喝几口水"}
         return "再专注 \((s.waterLeft+59)/60) 分钟后提醒"
     }
@@ -252,8 +256,8 @@ struct StopButton:View{
 }
 struct Controls:View{
     @EnvironmentObject var model:Office
-    func action(_ name:String,_ symbol:String,_ key:String)->some View{
-        Button {model.cmd(key)} label:{Label(name,systemImage:symbol).padding(.horizontal,4)}
+    func action(_ name:String,_ symbol:String,_ key:String,_ value:Any=0)->some View{
+        Button {model.cmd(key,value)} label:{Label(name,systemImage:symbol).padding(.horizontal,4)}
     }
     var body:some View{
         HStack(spacing:10){
@@ -320,7 +324,12 @@ struct Controls:View{
                 } else {
                     action("开始坐姿专注","play.fill","seat").buttonStyle(.borderedProminent)
                 }
-                action("外出","arrow.up.right","away")
+                if model.state.muted {
+                    action("取消暂停","bell","mute",false)
+                } else {
+                    if !model.state.preparing && !model.state.busy {action("暂停","pause.fill","mute",true)}
+                    action("外出","arrow.up.right","away")
+                }
             }
         }.controlSize(.large).buttonBorderShape(.capsule)
     }

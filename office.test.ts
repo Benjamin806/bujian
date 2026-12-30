@@ -23,6 +23,7 @@ interface Message {
     problem?: string
     auto: boolean
     pausedWalk: boolean
+    muted: boolean
     speed: number
     hint: string
   }
@@ -123,6 +124,23 @@ test('准备启动时登记喝水不取消启动', { concurrency: true }, async 
     a.send({ key: 'water' })
     await a.until(() => a.last()?.control !== 'prepare', '准备没有结束')
     assert.equal(a.last()?.control, 'starting')
+  } finally {
+    await a.close()
+  }
+})
+test('未开始时可以暂停和取消暂停，点开始走步后自动恢复', async () => {
+  const a = launch(device)
+  try {
+    await a.until(() => a.last()?.online === true, '未连接')
+    a.send({ key: 'mute', value: true })
+    await a.until(() => a.last()?.muted === true, '没有暂停')
+    a.send({ key: 'mute', value: false })
+    await a.until(() => a.last()?.muted === false, '没有取消暂停')
+    a.send({ key: 'mute', value: true })
+    await a.until(() => a.last()?.muted === true, '没有再次暂停')
+    a.send({ key: 'startWalk' })
+    await a.until(() => a.last()?.control === 'starting', '没有启动')
+    assert.equal(a.last()?.muted, false)
   } finally {
     await a.close()
   }

@@ -33,6 +33,8 @@ const drinkIntervalMs = 20 * 60 * 1000
 const stopCheckSeconds = 120
 // 失联或退出后，最多间隔这么久仍可凭设备计时认出同一轮走步。
 const restoreSeconds = 90
+// 暂停后离开电脑这么久再回来，视为重新开始办公。
+const muteResetMs = 4 * 60 * 60 * 1000
 
 // 旧版本的连点保留在原始日志中。统计、导出和下次允许记录的时间只看有效点击。
 export function countedEntries(entries: Entry[]) {
@@ -121,6 +123,9 @@ export function createRhythm(
     nudges = 0,
     nudgedAt = 0,
     nudgeStart = now
+  // 不办公但仍在用电脑时，暂停空档计时和开始提醒。
+  let muted = false,
+    presentAt = now
   let remindedAt = 0,
     warning = 0,
     awayKind = '暂离',
@@ -263,7 +268,11 @@ export function createRhythm(
   }
   // 忘记开始、忘记续走或回来后忘记恢复时提醒。离开过或开始计时后，空档清零。
   function updateGap(idle: number, left: boolean, launching: boolean) {
-    if ((phase !== 'ready' && phase !== 'away') || left || idle >= 300) {
+    const present = !left && idle < 300
+    const returned = present && now - presentAt >= muteResetMs
+    if (phase !== 'ready' || launching || returned) muted = false
+    if (present) presentAt = now
+    if ((phase !== 'ready' && phase !== 'away') || !present || muted) {
       gap = nudges = nudgedAt = 0
       return
     }
@@ -741,6 +750,11 @@ export function createRhythm(
       }
       return
     }
+    if (key === 'mute') {
+      muted = v === true && phase === 'ready'
+      gap = nudges = nudgedAt = 0
+      return
+    }
     if (phase === 'walk') return
     if (pausedWalk) {
       if (key === 'end') {
@@ -831,6 +845,7 @@ export function createRhythm(
       awaiting,
       awayKind,
       gap: Math.floor(gap),
+      muted: muted && phase === 'ready',
       waterDue: notified,
       waterCooldown: Math.max(0, Math.ceil((nextDrinkAt - now) / 1000)),
       waterLeft: notified
